@@ -1,11 +1,10 @@
 /**
- * スマホカメラ撮影 & ピント最適化モジュール
- * - 連続AF + 画面タップでピント再合わせ（Tap-to-Focus）
- * - 1.0x / 1.5x / 2.0x ズーム（ハードウェアズーム優先＋高解像度デジタルズームフォールバック）
- *   ※初期1.5xにより、名刺から20cmほど離して最短撮影距離のボケを回避します
- * - マニュアルフォーカス距離スライダー（対応Android端末で自動表示）
- * - 複数背面レンズの順送り切替 + ライト（トーチ）ON/OFF
- * - OS標準カメラ（自動マクロ・手ブレ補正フル活用）へのワンタップ切替
+ * スマホカメラ撮影 & 高精度ピント制御モジュール
+ * - 制約分離適用: 未対応制約(pointsOfInterest等)でfocusMode全体が失敗する問題を解消
+ * - 強制リフォーカス: single-shot単独適用 / manual(distance微調整)→continuous切替でAFモーターを確実に駆動
+ * - 正確な座標変換: object-fit:cover およびデジタルズームを考慮したセンサー座標(0..1)算出
+ * - AF対応背面レンズ自動選定: 固定焦点のサブレンズを掴んだ場合にAF対応背面レンズへ自動切替
+ * - OS標準カメラ直接起動（デフォルト）とアプリ内カメラの切替対応
  */
 window.MeishiCamera = (function () {
   let stream = null;
@@ -18,6 +17,8 @@ window.MeishiCamera = (function () {
   let hardwareZoomSupported = false;
   let torchEnabled = false;
   let manualFocusActive = false;
+  let focusInFlight = false;
+  let focusResetTimer = null;
 
   let activeSide = 'front'; // 'front' | 'back'
   let capturedFront = null;
@@ -37,6 +38,7 @@ window.MeishiCamera = (function () {
       canvas: document.getElementById('camera-canvas'),
       guideOverlay: document.getElementById('camera-guide-overlay'),
       focusReticle: document.getElementById('camera-focus-reticle'),
+      afStatus: document.getElementById('camera-af-status'),
       fallback: document.getElementById('camera-fallback'),
       fallbackMsg: document.getElementById('camera-fallback-msg'),
       stepBadge: document.getElementById('camera-step-badge'),
@@ -69,10 +71,12 @@ window.MeishiCamera = (function () {
     e.slotBack.addEventListener('click', () => setActiveSide('back'));
 
     const triggerNative = () => {
+      directNativeSession = null;
       e.inputNative.value = '';
       e.inputNative.click();
     };
     const triggerGallery = () => {
+      directNativeSession = null;
       e.inputGallery.value = '';
       e.inputGallery.click();
     };
@@ -106,10 +110,15 @@ window.MeishiCamera = (function () {
 
     // プレビュー画面タップでピント再合わせ（Tap-to-Focus）
     e.viewport.addEventListener('click', (ev) => {
-      if (ev.target.closest('.camera-focus-controls') || ev.target.closest('.camera-fallback') || ev.target.closest('button')) {
+      if (
+        ev.target.closest('.camera-focus-controls') ||
+        ev.target.closest('.camera-fallback') ||
+        ev.target.closest('button') ||
+        ev.target.closest('input')
+      ) {
         return;
       }
-      if (!stream || !videoTrack) return;
+      if (!videoTrack) return;
       handleTapToFocus(ev);
     });
 
@@ -168,7 +177,7 @@ window.MeishiCamera = (function () {
     const e = els();
     e.modal.classList.remove('hidden');
     updateSlotsUI();
-    await startStream();
+    await startStream(null, true);
   }
 
   function close() {
@@ -180,6 +189,14 @@ window.MeishiCamera = (function () {
   function setActiveSide(side) {
     activeSide = side;
     updateSlotsUI();
+  }
+
+  function setAfStatus(text, tone = 'info') {
+    const el = els().afStatus;
+    if (!el) return;
+    el.textContent = text;
+    el.className = `camera-af-status ${tone}`;
+    el.classList.remove('hidden');
   }
 
   function updateSlotsUI() {
@@ -219,8 +236,9 @@ window.MeishiCamera = (function () {
     try {
       const all = await navigator.mediaDevices.enumerateDevices();
       const videos = all.filter((d) => d.kind === 'videoinput');
-      // 背面カメラを先頭にまとめる
-      const rear = videos.filter((d) => /back|rear|environment|背面|広角|ultra|macro|tele|camera2\s+0/i.test(d.label));
+      const rear = videos.filter((d) =>
+        /back|rear|environment|背面|広角|ultra|macro|tele|camera2\s+0/i.test(d.label)
+      );
       const others = videos.filter((d) => !rear.includes(d));
       videoDevices = rear.length ? [...rear, ...others] : videos;
 
@@ -232,7 +250,15 @@ window.MeishiCamera = (function () {
     } catch (_) {}
   }
 
-  async function startStream(explicitDeviceId = null) {
+  function hasAnyFocusCapability(caps) {
+    return Boolean(
+      caps &&
+      Array.isArray(caps.focusMode) &&
+      caps.focusMode.some((m) => m === 'continuous' || m === 'single-shot' || m === 'manual')
+    );
+  }
+
+  async function startStream(explicitDeviceId = null, allowAutoSelectAfLens = false) {
     stopStream();
     const e = els();
 
@@ -267,11 +293,44 @@ window.MeishiCamera = (function () {
           ? videoTrack.getCapabilities() || {}
           : {};
 
+      await refreshDeviceList();
+
+      // 初回起動で固定焦点（AF非対応）のサブレンズを掴んだ場合、他の背面レンズからAF対応レンズを自動探索
+      if (allowAutoSelectAfLens && !explicitDeviceId && !hasAnyFocusCapability(capabilities) && videoDevices.length > 1) {
+        const currentId = videoTrack && videoTrack.getSettings ? videoTrack.getSettings().deviceId : '';
+        const candidates = videoDevices
+          .filter((d) => d.deviceId && d.deviceId !== currentId && !/front|user|前面/i.test(d.label))
+          .slice(0, 3);
+
+        for (const cand of candidates) {
+          try {
+            const testStream = await navigator.mediaDevices.getUserMedia({
+              video: { deviceId: { exact: cand.deviceId }, width: { ideal: 2560 }, height: { ideal: 1920 } },
+              audio: false
+            });
+            const testTrack = testStream.getVideoTracks()[0];
+            const testCaps = testTrack && typeof testTrack.getCapabilities === 'function' ? testTrack.getCapabilities() || {} : {};
+            if (hasAnyFocusCapability(testCaps)) {
+              // AF対応レンズに切り替え
+              stream.getTracks().forEach((t) => t.stop());
+              stream = testStream;
+              videoTrack = testTrack;
+              capabilities = testCaps;
+              e.video.srcObject = stream;
+              await e.video.play();
+              await refreshDeviceList();
+              break;
+            } else {
+              testStream.getTracks().forEach((t) => t.stop());
+            }
+          } catch (_) {}
+        }
+      }
+
       e.fallback.classList.add('hidden');
       e.guideOverlay.classList.remove('hidden');
       e.controlsOverlay.classList.remove('hidden');
 
-      await refreshDeviceList();
       setupTrackCapabilities();
     } catch (err) {
       showFallback('カメラ権限が許可されていないか、HTTPS接続が必要です。下の「標準カメラで撮影」を使うと高画質＆自動マクロで撮影できます。');
@@ -283,6 +342,19 @@ window.MeishiCamera = (function () {
 
     // 1. 連続オートフォーカスを有効化
     enableContinuousAutoFocus(false);
+
+    // AFステータス初期表示
+    const modes = Array.isArray(capabilities.focusMode) ? capabilities.focusMode : [];
+    const lensSuffix = videoDevices.length > 1 && currentDeviceIndex >= 0
+      ? ` (レンズ ${currentDeviceIndex + 1}/${videoDevices.length})`
+      : '';
+    if (modes.includes('continuous') || modes.includes('single-shot')) {
+      setAfStatus(`AF有効 · タップでピント再調整${lensSuffix}`, 'ready');
+    } else if (modes.includes('manual') && capabilities.focusDistance) {
+      setAfStatus(`手動ピント対応 · スライダーで調整${lensSuffix}`, 'info');
+    } else {
+      setAfStatus(`このブラウザはタップAF非対応 · 下の「標準カメラ」推奨${lensSuffix}`, 'warn');
+    }
 
     // 2. トーチ（ライト）対応確認
     torchEnabled = false;
@@ -301,15 +373,14 @@ window.MeishiCamera = (function () {
     // 4. マニュアルフォーカス距離（対応Android等では微調整スライダーを表示）
     const hasManualFocus = Boolean(
       capabilities.focusDistance &&
-      Array.isArray(capabilities.focusMode) &&
-      capabilities.focusMode.includes('manual')
+      modes.includes('manual')
     );
     if (hasManualFocus) {
       e.focusSliderWrap.classList.remove('hidden');
       e.focusSlider.min = capabilities.focusDistance.min;
       e.focusSlider.max = capabilities.focusDistance.max;
       e.focusSlider.step = capabilities.focusDistance.step || 0.01;
-      const settings = videoTrack.getSettings ? videoTrack.getSettings() : {};
+      const settings = videoTrack && videoTrack.getSettings ? videoTrack.getSettings() : {};
       e.focusSlider.value =
         typeof settings.focusDistance === 'number'
           ? settings.focusDistance
@@ -319,10 +390,23 @@ window.MeishiCamera = (function () {
     }
   }
 
+  /**
+   * 個別制約を安全に単独適用するヘルパー
+   * （他の未対応制約の巻き添えでapplyConstraints全体が失敗するのを防ぐ）
+   */
+  async function safeApplyConstraint(constraintObj) {
+    if (!videoTrack || typeof videoTrack.applyConstraints !== 'function') return false;
+    try {
+      await videoTrack.applyConstraints({ advanced: [constraintObj] });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   async function enableContinuousAutoFocus(showFeedback) {
     manualFocusActive = false;
-    if (!videoTrack || typeof videoTrack.applyConstraints !== 'function') return;
-    const modes = capabilities.focusMode || [];
+    const modes = Array.isArray(capabilities.focusMode) ? capabilities.focusMode : [];
     const targetMode = modes.includes('continuous')
       ? 'continuous'
       : modes.includes('single-shot')
@@ -331,29 +415,26 @@ window.MeishiCamera = (function () {
 
     if (!targetMode) {
       if (showFeedback) {
-        window.MeishiAppToast && window.MeishiAppToast('少し離して「1.5x / 2.0x」にするか、標準カメラをお試しください');
+        window.MeishiAppToast && window.MeishiAppToast('このブラウザはAF制御非対応です。下の「標準カメラ」をご利用ください');
       }
-      return;
+      return false;
     }
 
-    try {
-      await videoTrack.applyConstraints({
-        advanced: [{ focusMode: targetMode }]
-      });
-      if (showFeedback) {
-        window.MeishiAppToast && window.MeishiAppToast('オートフォーカス（AF）を再設定しました');
-      }
-    } catch (_) {}
+    const ok = await safeApplyConstraint({ focusMode: targetMode });
+    if (ok && showFeedback) {
+      setAfStatus('AF: 連続オートフォーカスに戻しました', 'ready');
+      window.MeishiAppToast && window.MeishiAppToast('オートフォーカス（AF）を再設定しました');
+    }
+    return ok;
   }
 
   async function applyManualFocus(distance) {
-    if (!videoTrack || typeof videoTrack.applyConstraints !== 'function') return;
     manualFocusActive = true;
-    try {
-      await videoTrack.applyConstraints({
-        advanced: [{ focusMode: 'manual', focusDistance: distance }]
-      });
-    } catch (_) {}
+    const ok = await safeApplyConstraint({ focusMode: 'manual', focusDistance: distance });
+    if (ok) {
+      setAfStatus(`MF手動ピント調整中 (${Number(distance).toFixed(2)})`, 'info');
+    }
+    return ok;
   }
 
   async function applyZoom(zoomValue) {
@@ -366,70 +447,194 @@ window.MeishiCamera = (function () {
     const e = els();
     if (hardwareZoomSupported && videoTrack && typeof videoTrack.applyConstraints === 'function') {
       const clamped = Math.min(capabilities.zoom.max, Math.max(capabilities.zoom.min, zoomValue));
-      try {
-        await videoTrack.applyConstraints({ advanced: [{ zoom: clamped }] });
+      const ok = await safeApplyConstraint({ zoom: clamped });
+      if (ok) {
         e.video.style.transform = '';
         return;
-      } catch (_) {}
+      }
     }
 
     // ハードウェアズーム非対応機種向け：プレビューを高解像度デジタルズーム
     e.video.style.transform = zoomValue > 1 ? `scale(${zoomValue})` : '';
   }
 
+  /**
+   * タップ座標を object-fit:cover & デジタルズームを考慮した正確なセンサー正規化座標 (0..1) へ変換
+   */
+  function computeSensorPoint(clientX, clientY, viewportRect, videoW, videoH, digitalScale) {
+    const viewW = viewportRect.width || 1;
+    const viewH = viewportRect.height || 1;
+    const relX = (clientX - viewportRect.left) / viewW;
+    const relY = (clientY - viewportRect.top) / viewH;
+
+    // デジタルズーム補正（画面中央基準で拡大されているため中心側へ引き戻す）
+    const scale = digitalScale > 1 ? digitalScale : 1;
+    const unzoomedX = 0.5 + (relX - 0.5) / scale;
+    const unzoomedY = 0.5 + (relY - 0.5) / scale;
+
+    if (!videoW || !videoH) {
+      return {
+        x: Math.max(0, Math.min(1, unzoomedX)),
+        y: Math.max(0, Math.min(1, unzoomedY))
+      };
+    }
+
+    // object-fit: cover 補正
+    const viewAspect = viewW / viewH;
+    const videoAspect = videoW / videoH;
+    let normX = unzoomedX;
+    let normY = unzoomedY;
+
+    if (videoAspect > viewAspect) {
+      // 横長の映像が左右クロップされている
+      const visibleWidthRatio = viewAspect / videoAspect;
+      const offsetX = (1 - visibleWidthRatio) / 2;
+      normX = offsetX + unzoomedX * visibleWidthRatio;
+    } else if (videoAspect < viewAspect) {
+      // 縦長の映像が上下クロップされている
+      const visibleHeightRatio = videoAspect / viewAspect;
+      const offsetY = (1 - visibleHeightRatio) / 2;
+      normY = offsetY + unzoomedY * visibleHeightRatio;
+    }
+
+    return {
+      x: Math.max(0, Math.min(1, normX)),
+      y: Math.max(0, Math.min(1, normY))
+    };
+  }
+
+  /**
+   * タップ位置に対する確実なリフォーカス実行エンジン
+   * 戻り値: { supported: boolean, method: string, poiApplied: boolean, point: {x,y} }
+   */
+  async function triggerFocusAt(normX, normY) {
+    if (!videoTrack || typeof videoTrack.applyConstraints !== 'function') {
+      return { supported: false, method: 'no-track', poiApplied: false, point: { x: normX, y: normY } };
+    }
+
+    const modes = Array.isArray(capabilities.focusMode) ? capabilities.focusMode : [];
+    const expModes = Array.isArray(capabilities.exposureMode) ? capabilities.exposureMode : [];
+    let poiApplied = false;
+
+    // Step 1: pointsOfInterest を対応端末のみ単独適用（他制約と混ぜない！）
+    if ('pointsOfInterest' in capabilities) {
+      poiApplied = await safeApplyConstraint({ pointsOfInterest: [{ x: normX, y: normY }] });
+    }
+
+    // Step 2: フォーカスモーターを確実に駆動する方式を優先順に実行
+    if (modes.includes('single-shot')) {
+      const ok = await safeApplyConstraint({ focusMode: 'single-shot' });
+      if (ok) {
+        if (expModes.includes('single-shot')) {
+          safeApplyConstraint({ exposureMode: 'single-shot' });
+        }
+        if (modes.includes('continuous') && !manualFocusActive) {
+          clearTimeout(focusResetTimer);
+          focusResetTimer = setTimeout(() => {
+            if (videoTrack && !manualFocusActive) {
+              safeApplyConstraint({ focusMode: 'continuous' });
+              if (expModes.includes('continuous')) {
+                safeApplyConstraint({ exposureMode: 'continuous' });
+              }
+            }
+          }, 1000);
+        }
+        return { supported: true, method: 'single-shot', poiApplied, point: { x: normX, y: normY } };
+      }
+    }
+
+    // 方式B: single-shot 非対応だが manual + focusDistance + continuous がある場合
+    // → 一瞬だけ focusDistance をずらして manual にし、直後に continuous へ戻してAFを再探索させる！
+    if (modes.includes('manual') && modes.includes('continuous') && capabilities.focusDistance) {
+      const minD = Number(capabilities.focusDistance.min);
+      const maxD = Number(capabilities.focusDistance.max);
+      const settings = videoTrack.getSettings ? videoTrack.getSettings() : {};
+      const curD = typeof settings.focusDistance === 'number' ? settings.focusDistance : minD;
+      const span = Math.max(0.01, maxD - minD);
+      const nudge = curD + span * 0.15 <= maxD ? curD + span * 0.15 : Math.max(minD, curD - span * 0.15);
+
+      const kicked = await safeApplyConstraint({ focusMode: 'manual', focusDistance: nudge });
+      if (kicked) {
+        await new Promise((r) => setTimeout(r, 140));
+        const restored = await safeApplyConstraint({ focusMode: 'continuous' });
+        if (restored) {
+          return { supported: true, method: 'manual-kick-continuous', poiApplied, point: { x: normX, y: normY } };
+        }
+      }
+    }
+
+    // 方式C: continuous のみ対応（none があれば一瞬解除してから再適用）
+    if (modes.includes('continuous')) {
+      if (modes.includes('none')) {
+        await safeApplyConstraint({ focusMode: 'none' });
+        await new Promise((r) => setTimeout(r, 90));
+      }
+      const ok = await safeApplyConstraint({ focusMode: 'continuous' });
+      if (ok) {
+        return { supported: true, method: 'continuous-retrigger', poiApplied, point: { x: normX, y: normY } };
+      }
+    }
+
+    return { supported: false, method: 'unsupported', poiApplied, point: { x: normX, y: normY } };
+  }
+
   async function handleTapToFocus(ev) {
+    if (focusInFlight) return;
+    focusInFlight = true;
+
     const e = els();
     const rect = e.viewport.getBoundingClientRect();
     const px = ev.clientX - rect.left;
     const py = ev.clientY - rect.top;
 
-    // フォーカス枠アニメーション表示
+    // フォーカス枠を表示（探索中：黄色）
     const ret = e.focusReticle;
     ret.style.left = `${px}px`;
     ret.style.top = `${py}px`;
-    ret.classList.remove('hidden', 'animate');
-    void ret.offsetWidth;
-    ret.classList.add('animate');
+    ret.className = 'focus-reticle animate';
     clearTimeout(ret._hideTimer);
-    ret._hideTimer = setTimeout(() => ret.classList.add('hidden'), 1100);
 
-    if (!videoTrack || typeof videoTrack.applyConstraints !== 'function') return;
+    const digitalScale = !hardwareZoomSupported && currentZoom > 1 ? currentZoom : 1;
+    const pt = computeSensorPoint(
+      ev.clientX,
+      ev.clientY,
+      rect,
+      e.video.videoWidth,
+      e.video.videoHeight,
+      digitalScale
+    );
 
-    const normX = Math.max(0, Math.min(1, px / rect.width));
-    const normY = Math.max(0, Math.min(1, py / rect.height));
-    const modes = capabilities.focusMode || [];
+    setAfStatus('ピント合わせ中...', 'focusing');
 
     try {
-      const adv = {};
-      if (modes.includes('single-shot')) adv.focusMode = 'single-shot';
-      else if (modes.includes('continuous')) adv.focusMode = 'continuous';
-      if ('pointsOfInterest' in capabilities || modes.length > 0) {
-        adv.pointsOfInterest = [{ x: normX, y: normY }];
+      const result = await triggerFocusAt(pt.x, pt.y);
+      if (result.supported) {
+        ret.className = 'focus-reticle focused';
+        setAfStatus(
+          result.poiApplied
+            ? 'AF: タップ位置にピント調整しました'
+            : 'AF: ピントを再調整しました',
+          'ready'
+        );
+      } else {
+        ret.className = 'focus-reticle unsupported';
+        setAfStatus('このブラウザはタップAF非対応 · 下の「標準カメラ」でくっきり撮影できます', 'warn');
+        window.MeishiAppToast &&
+          window.MeishiAppToast('このブラウザはタップAF非対応のため、下の「標準カメラ」がおすすめです');
       }
-      if (Object.keys(adv).length > 0) {
-        await videoTrack.applyConstraints({ advanced: [adv] });
-      }
-      // single-shot 後に再び連続AFへ戻す
-      if (modes.includes('single-shot') && modes.includes('continuous') && !manualFocusActive) {
-        setTimeout(() => {
-          if (videoTrack && !manualFocusActive) {
-            videoTrack.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
-          }
-        }, 900);
-      }
-    } catch (_) {
-      // pointsOfInterest 非対応ブラウザ向けフォールバック：AF再トリガ
-      enableContinuousAutoFocus(false);
+    } finally {
+      focusInFlight = false;
+      ret._hideTimer = setTimeout(() => ret.classList.add('hidden'), 1300);
     }
   }
 
   async function toggleTorch() {
     if (!videoTrack || !capabilities.torch) return;
     torchEnabled = !torchEnabled;
-    try {
-      await videoTrack.applyConstraints({ advanced: [{ torch: torchEnabled }] });
+    const ok = await safeApplyConstraint({ torch: torchEnabled });
+    if (ok) {
       els().btnTorch.classList.toggle('active', torchEnabled);
-    } catch (_) {
+    } else {
       torchEnabled = false;
       window.MeishiAppToast && window.MeishiAppToast('ライトの切り替えに対応していません');
     }
@@ -441,13 +646,14 @@ window.MeishiCamera = (function () {
     e.fallback.classList.remove('hidden');
     e.guideOverlay.classList.add('hidden');
     e.controlsOverlay.classList.add('hidden');
+    if (e.afStatus) e.afStatus.classList.add('hidden');
   }
 
   function stopStream() {
+    clearTimeout(focusResetTimer);
+    focusInFlight = false;
     if (videoTrack && torchEnabled) {
-      try {
-        videoTrack.applyConstraints({ advanced: [{ torch: false }] });
-      } catch (_) {}
+      safeApplyConstraint({ torch: false });
     }
     torchEnabled = false;
     if (stream) {
@@ -468,12 +674,12 @@ window.MeishiCamera = (function () {
     if (videoDevices.length > 1) {
       currentDeviceIndex = (currentDeviceIndex + 1) % videoDevices.length;
       const nextDev = videoDevices[currentDeviceIndex];
-      await startStream(nextDev.deviceId);
+      await startStream(nextDev.deviceId, false);
       const label = nextDev.label || `カメラ ${currentDeviceIndex + 1}`;
       window.MeishiAppToast && window.MeishiAppToast(`レンズ切替: ${label}`);
     } else {
       facingMode = facingMode === 'environment' ? 'user' : 'environment';
-      await startStream();
+      await startStream(null, false);
     }
   }
 
@@ -590,12 +796,28 @@ window.MeishiCamera = (function () {
     });
   }
 
+  // 自動検証用内部フック
+  const _test = {
+    computeSensorPoint,
+    triggerFocusAt,
+    setMockTrack(track) {
+      videoTrack = track;
+      capabilities = track && typeof track.getCapabilities === 'function' ? track.getCapabilities() || {} : {};
+      manualFocusActive = false;
+      focusInFlight = false;
+    },
+    getState() {
+      return { capabilities, currentZoom, hardwareZoomSupported, manualFocusActive };
+    }
+  };
+
   return {
     init,
     open,
     openSmart,
     openNativeDirect,
     close,
-    optimizeImageFile
+    optimizeImageFile,
+    _test
   };
 })();

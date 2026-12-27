@@ -1,4 +1,4 @@
-const CACHE_NAME = 'meishihub-v1.3.0';
+const CACHE_NAME = 'meishihub-v1.4.0';
 const ASSETS = [
   './',
   './index.html',
@@ -35,18 +35,16 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) {
     return;
   }
+  // Network-First: オンライン時は常に最新のアプリファイルを取得して即時反映し、オフライン時のみキャッシュを使用
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      const networkFetch = fetch(event.request)
-        .then((response) => {
-          if (response && response.status === 200) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-          }
-          return response;
-        })
-        .catch(() => cached);
-      return cached || networkFetch;
-    })
+    fetch(event.request)
+      .then((response) => {
+        if (response && response.status === 200) {
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+        }
+        return response;
+      })
+      .catch(() => caches.match(event.request))
   );
 });
