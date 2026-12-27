@@ -287,11 +287,22 @@
                 <p class="field-hint">標準カメラならスマホ本来の自動マクロ・手ブレ補正がそのまま使え、名刺の文字がくっきり読めます。</p>
               </div>
 
+              <label class="toggle-row" style="margin-bottom:4px">
+                <span>Google Drive経由でPC・携帯間にOCR設定を同期</span>
+                <input id="toggle-sync-ocr-drive" type="checkbox" checked />
+              </label>
+
               <div class="btn-row">
                 <button type="button" id="btn-save-ocr-config" class="btn btn-primary">OCR設定を保存</button>
                 <button type="button" id="btn-test-ocr-config" class="btn btn-secondary">接続テスト</button>
               </div>
               <div id="ocr-saved-status" class="ocr-saved-status" aria-live="polite"></div>
+
+              <div class="btn-row" style="margin-top:4px">
+                <button type="button" id="btn-copy-settings-code" class="btn btn-secondary">📤 PC→携帯 設定コピー</button>
+                <button type="button" id="btn-import-settings-code" class="btn btn-secondary">📥 設定コードを取込</button>
+              </div>
+              <p class="field-hint">PCで保存したAPIキー・モデル・GoogleクライアントIDは、Google Drive同期（連携時）または上の「設定コピー／取込」で携帯へ簡単に反映できます。</p>
 
               <details class="setup-guide">
                 <summary>Gemini API キーの取得方法（無料枠あり）</summary>

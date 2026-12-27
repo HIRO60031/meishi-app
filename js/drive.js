@@ -210,6 +210,7 @@ window.MeishiDrive = (function () {
       const remoteDataFile = dataFiles[0] || null;
 
       let remoteCards = [];
+      let remoteSyncedSettings = null;
       if (remoteDataFile) {
         report('Google Driveの名刺データを読み込み中...');
         const res = await driveFetch(`https://www.googleapis.com/drive/v3/files/${remoteDataFile.id}?alt=media`);
@@ -222,6 +223,16 @@ window.MeishiDrive = (function () {
         if (json && Array.isArray(json.cards)) {
           remoteCards = json.cards;
         }
+        if (json && json.syncedSettings && typeof json.syncedSettings === 'object') {
+          remoteSyncedSettings = json.syncedSettings;
+        }
+      }
+
+      // 1.5 OCR設定（APIキー・モデル）のPC⇄携帯双方向マージ
+      let ocrSettingsUpdated = false;
+      const mergedOcrSettings = mergeSyncedOcrSettings(remoteSyncedSettings);
+      if (mergedOcrSettings.appliedFromRemote) {
+        ocrSettingsUpdated = true;
       }
 
       // 2. ローカル名刺データと updatedAt ベースでスマートマージ
@@ -310,6 +321,9 @@ window.MeishiDrive = (function () {
         syncedAt: new Date().toISOString(),
         cards: mergedCards
       };
+      if (mergedOcrSettings.outbound) {
+        payloadObj.syncedSettings = mergedOcrSettings.outbound;
+      }
       const outJsonText = useEncrypt
         ? JSON.stringify(await window.MeishiSecurity.encryptText(JSON.stringify(payloadObj), secCfg.driveEncryptPassphrase))
         : JSON.stringify(payloadObj, null, 2);
@@ -330,6 +344,7 @@ window.MeishiDrive = (function () {
         downloadedMeta,
         uploadedImages,
         downloadedImages,
+        ocrSettingsUpdated,
         syncedAt: now
       };
     } finally {
@@ -337,10 +352,60 @@ window.MeishiDrive = (function () {
     }
   }
 
+  /**
+   * PC・携帯間でOCR設定（Gemini APIキー・モデル）を updatedAt ベースで双方向マージ
+   */
+  function mergeSyncedOcrSettings(remoteSynced) {
+    const local = window.MeishiDB.getSettings();
+    const syncEnabled = local.syncOcrSettingsToDrive !== false;
+    if (!syncEnabled) {
+      return { appliedFromRemote: false, outbound: remoteSynced || null };
+    }
+
+    const localHasKey = Boolean((local.geminiApiKey || '').trim());
+    const remoteHasKey = Boolean(remoteSynced && (remoteSynced.geminiApiKey || '').trim());
+    const localTs = new Date(local.settingsUpdatedAt || local.ocrSavedAt || 0).getTime();
+    const remoteTs = new Date((remoteSynced && remoteSynced.updatedAt) || 0).getTime();
+
+    // リモートにキーがあり、ローカルが空 or リモートの方が新しい場合はリモートを採用して携帯/PCに反映
+    if (remoteSynced && ((!localHasKey && remoteHasKey) || (remoteTs > localTs && remoteHasKey))) {
+      const updatedAt = remoteSynced.updatedAt || new Date().toISOString();
+      window.MeishiDB.saveSettings({
+        geminiApiKey: (remoteSynced.geminiApiKey || '').trim(),
+        geminiModel: remoteSynced.geminiModel || local.geminiModel || 'gemini-2.5-flash',
+        settingsUpdatedAt: updatedAt,
+        ocrSavedAt: updatedAt
+      });
+      return {
+        appliedFromRemote: true,
+        outbound: {
+          geminiApiKey: (remoteSynced.geminiApiKey || '').trim(),
+          geminiModel: remoteSynced.geminiModel || 'gemini-2.5-flash',
+          updatedAt
+        }
+      };
+    }
+
+    // ローカルにキーがあれば（リモートが空 or ローカルの方が新しい）リモートへ反映
+    if (localHasKey) {
+      return {
+        appliedFromRemote: false,
+        outbound: {
+          geminiApiKey: local.geminiApiKey.trim(),
+          geminiModel: local.geminiModel || 'gemini-2.5-flash',
+          updatedAt: local.settingsUpdatedAt || local.ocrSavedAt || new Date().toISOString()
+        }
+      };
+    }
+
+    return { appliedFromRemote: false, outbound: remoteSynced || null };
+  }
+
   return {
     isConnected,
     connect,
     disconnect,
-    syncAll
+    syncAll,
+    _test: { mergeSyncedOcrSettings }
   };
 })();

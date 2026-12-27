@@ -224,10 +224,12 @@ window.MeishiDB = (function () {
       geminiModel: 'gemini-2.5-flash',
       googleClientId: '',
       autoSyncDrive: true,
+      syncOcrSettingsToDrive: true,
       lastSyncAt: null,
       driveUserEmail: '',
       cameraMode: 'native', // 'native'（標準カメラ直接起動・推奨）| 'inapp'（アプリ内カメラ）
-      ocrSavedAt: null
+      ocrSavedAt: null,
+      settingsUpdatedAt: null
     };
   }
 
@@ -290,7 +292,14 @@ window.MeishiDB = (function () {
   }
 
   function saveSettings(partial) {
-    const merged = Object.assign(getSettings(), partial);
+    const prev = getSettings();
+    const merged = Object.assign(prev, partial);
+    if (
+      (partial.geminiApiKey !== undefined || partial.geminiModel !== undefined) &&
+      partial.settingsUpdatedAt === undefined
+    ) {
+      merged.settingsUpdatedAt = new Date().toISOString();
+    }
     memorySettings = merged;
     try {
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
@@ -298,6 +307,55 @@ window.MeishiDB = (function () {
     // 非同期でIndexedDBにも二重保存
     persistSettingsToIDB(merged);
     return merged;
+  }
+
+  /**
+   * PC ⇄ 携帯 間で設定を一括移行するための設定コード生成・復元
+   */
+  function exportSettingsCode() {
+    const s = getSettings();
+    const payload = {
+      v: 1,
+      geminiApiKey: s.geminiApiKey || '',
+      geminiModel: s.geminiModel || 'gemini-2.5-flash',
+      googleClientId: s.googleClientId || ''
+    };
+    const json = JSON.stringify(payload);
+    const bytes = new TextEncoder().encode(json);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return 'MEISHI_CFG:' + btoa(bin);
+  }
+
+  function importSettingsCode(codeStr) {
+    const trimmed = String(codeStr || '').trim();
+    if (!trimmed.startsWith('MEISHI_CFG:')) {
+      throw new Error('設定コードの形式が正しくありません（MEISHI_CFG: で始まる文字列を貼り付けてください）');
+    }
+    const b64 = trimmed.slice('MEISHI_CFG:'.length).trim();
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const json = new TextDecoder().decode(bytes);
+    const data = JSON.parse(json);
+    if (!data || typeof data !== 'object') {
+      throw new Error('設定コードを読み込めませんでした');
+    }
+    const now = new Date().toISOString();
+    const patch = {
+      settingsUpdatedAt: now,
+      ocrSavedAt: now
+    };
+    if (typeof data.geminiApiKey === 'string' && data.geminiApiKey.trim()) {
+      patch.geminiApiKey = data.geminiApiKey.trim();
+    }
+    if (typeof data.geminiModel === 'string' && data.geminiModel.trim()) {
+      patch.geminiModel = data.geminiModel.trim();
+    }
+    if (typeof data.googleClientId === 'string' && data.googleClientId.trim()) {
+      patch.googleClientId = data.googleClientId.trim();
+    }
+    return saveSettings(patch);
   }
 
   // ========== エクスポート / インポート ==========
@@ -404,6 +462,8 @@ window.MeishiDB = (function () {
     getSettings,
     saveSettings,
     hydrateSettingsFromDB,
+    exportSettingsCode,
+    importSettingsCode,
     exportFullBackupJson,
     importFullBackupJson,
     buildCsv,

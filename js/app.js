@@ -1084,10 +1084,11 @@
       if (!res.skipped) {
         state.imageCache.clear();
         await loadCards();
-        updateDriveUI();
+        renderSettingsView();
         if (!silent) {
+          const ocrNote = res.ocrSettingsUpdated ? ' / OCR設定も反映' : '';
           showToast(
-            `Google Drive同期完了（名刺 ${res.totalCards}枚 / 画像UP ${res.uploadedImages}・DL ${res.downloadedImages}）`,
+            `Google Drive同期完了（名刺 ${res.totalCards}枚 / 画像UP ${res.uploadedImages}・DL ${res.downloadedImages}${ocrNote}）`,
             'success'
           );
         }
@@ -1203,6 +1204,8 @@
     setVal('select-camera-mode', s.cameraMode || 'native');
     const autoSyncEl = document.getElementById('toggle-auto-sync');
     if (autoSyncEl) autoSyncEl.checked = s.autoSyncDrive !== false;
+    const syncOcrEl = document.getElementById('toggle-sync-ocr-drive');
+    if (syncOcrEl) syncOcrEl.checked = s.syncOcrSettingsToDrive !== false;
     updateOcrStatusUI();
     renderSecuritySettingsUI();
     updateDriveUI();
@@ -1238,19 +1241,27 @@
     const key = keyEl ? keyEl.value.trim() : '';
     const model = modelEl ? modelEl.value : 'gemini-2.5-flash';
     const cameraMode = camEl ? camEl.value : 'native';
+    const syncOcrEl = document.getElementById('toggle-sync-ocr-drive');
+    const syncOcrSettingsToDrive = syncOcrEl ? syncOcrEl.checked : true;
     const savedAt = new Date().toISOString();
 
     window.MeishiDB.saveSettings({
       geminiApiKey: key,
       geminiModel: model,
       cameraMode,
-      ocrSavedAt: savedAt
+      syncOcrSettingsToDrive,
+      ocrSavedAt: savedAt,
+      settingsUpdatedAt: savedAt
     });
 
     // 読み戻し検証
     const verified = window.MeishiDB.getSettings();
     const ok = verified.geminiApiKey === key && verified.geminiModel === model && verified.cameraMode === cameraMode;
     updateOcrStatusUI();
+
+    if (ok && syncOcrSettingsToDrive && window.MeishiDrive.isConnected()) {
+      scheduleAutoSync();
+    }
 
     if (showButtonFeedback) {
       const btn = document.getElementById('btn-save-ocr-config');
@@ -1267,8 +1278,10 @@
         showToast('設定の保存検証に失敗しました。ブラウザのストレージ設定をご確認ください', 'error');
       } else if (!key) {
         showToast('モデル・カメラ設定を保存しました（APIキーは未入力です）');
+      } else if (syncOcrSettingsToDrive && window.MeishiDrive.isConnected()) {
+        showToast('OCR設定を保存しました（Google Driveにも自動同期します）', 'success');
       } else {
-        showToast('高性能OCR・カメラ設定を保存しました', 'success');
+        showToast('OCR設定を保存しました（携帯へ反映するにはDrive同期または「設定コピー」をご利用ください）', 'success');
       }
     }
     return ok;
@@ -1507,6 +1520,46 @@
 
     bindById('btn-save-ocr-config', 'click', () => {
       saveOcrSettingsFromUI(true);
+    });
+
+    bindById('toggle-sync-ocr-drive', 'change', (e) => {
+      window.MeishiDB.saveSettings({ syncOcrSettingsToDrive: e.target.checked });
+      if (e.target.checked && window.MeishiDrive.isConnected()) {
+        scheduleAutoSync();
+        showToast('OCR設定のGoogle Drive同期をONにしました（自動同期します）', 'success');
+      } else {
+        showToast(e.target.checked ? 'OCR設定のDrive同期をONにしました' : 'OCR設定のDrive同期をOFFにしました');
+      }
+    });
+
+    bindById('btn-copy-settings-code', 'click', async () => {
+      saveOcrSettingsFromUI(false);
+      const clientInput = document.getElementById('input-google-client-id');
+      if (clientInput && clientInput.value.trim()) {
+        window.MeishiDB.saveSettings({ googleClientId: clientInput.value.trim() });
+      }
+      const code = window.MeishiDB.exportSettingsCode();
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(code);
+          showToast('設定コードをコピーしました！携帯側で「設定コードを取込」に貼り付けてください', 'success');
+          return;
+        }
+      } catch (_) {}
+      window.prompt('以下の設定コードをコピーして、携帯側の「設定コードを取込」に貼り付けてください:', code);
+    });
+
+    bindById('btn-import-settings-code', 'click', () => {
+      const code = window.prompt('PCでコピーした設定コード（MEISHI_CFG:...）を貼り付けてください:');
+      if (!code || !code.trim()) return;
+      try {
+        window.MeishiDB.importSettingsCode(code);
+        renderSettingsView();
+        showToast('設定コードからOCR・クライアントIDを反映しました！', 'success');
+        if (window.MeishiDrive.isConnected()) scheduleAutoSync();
+      } catch (err) {
+        showToast(err.message || '設定コードの取り込みに失敗しました', 'error');
+      }
     });
 
     bindById('btn-test-ocr-config', 'click', async () => {
