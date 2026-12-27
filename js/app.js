@@ -719,7 +719,7 @@
     const btnAddPhoto = host.querySelector('#btn-detail-add-photo');
     if (btnAddPhoto) {
       btnAddPhoto.addEventListener('click', () => {
-        window.MeishiCamera.open({
+        window.MeishiCamera.openSmart({
           capturedAt: card.capturedAt,
           onComplete: async (result) => {
             await openEditor(card, { front: result.front, back: result.back });
@@ -800,7 +800,7 @@
 
   // ========== スキャン → OCR → 登録フロー ==========
   function startScanFlow() {
-    window.MeishiCamera.open({
+    window.MeishiCamera.openSmart({
       onComplete: async (result) => {
         await openEditor(null, {
           front: result.front,
@@ -1174,6 +1174,7 @@
     document.getElementById('input-google-client-id').value = s.googleClientId || '';
     document.getElementById('input-gemini-key').value = s.geminiApiKey || '';
     document.getElementById('select-gemini-model').value = s.geminiModel || 'gemini-2.5-flash';
+    document.getElementById('select-camera-mode').value = s.cameraMode || 'native';
     document.getElementById('toggle-auto-sync').checked = s.autoSyncDrive !== false;
     renderSecuritySettingsUI();
     updateDriveUI();
@@ -1267,7 +1268,7 @@
     });
 
     document.getElementById('btn-editor-retake').addEventListener('click', () => {
-      window.MeishiCamera.open({
+      window.MeishiCamera.openSmart({
         initialFront: state.editor.frontImage,
         initialBack: state.editor.backImage,
         startSide: state.editor.activeSide,
@@ -1408,12 +1409,23 @@
       btn.textContent = isPw ? '隠す' : '表示';
     });
 
+    document.getElementById('select-camera-mode').addEventListener('change', (e) => {
+      window.MeishiDB.saveSettings({ cameraMode: e.target.value });
+      showToast(
+        e.target.value === 'native'
+          ? '標準カメラ直接起動に設定しました（自動マクロ対応）'
+          : 'アプリ内カメラ（ガイド枠付き）に設定しました',
+        'success'
+      );
+    });
+
     document.getElementById('btn-save-ocr-config').addEventListener('click', () => {
       window.MeishiDB.saveSettings({
         geminiApiKey: document.getElementById('input-gemini-key').value.trim(),
-        geminiModel: document.getElementById('select-gemini-model').value
+        geminiModel: document.getElementById('select-gemini-model').value,
+        cameraMode: document.getElementById('select-camera-mode').value
       });
-      showToast('高性能OCR設定を保存しました', 'success');
+      showToast('高性能OCR・カメラ設定を保存しました', 'success');
     });
 
     document.getElementById('btn-test-ocr-config').addEventListener('click', async () => {

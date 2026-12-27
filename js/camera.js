@@ -24,6 +24,7 @@ window.MeishiCamera = (function () {
   let capturedBack = null;
   let capturedAt = null;
   let onCompleteCallback = null;
+  let directNativeSession = null;
 
   const MAX_EDGE = 2000;
   const JPEG_QUALITY = 0.9;
@@ -124,7 +125,37 @@ window.MeishiCamera = (function () {
     });
   }
 
+  /**
+   * 設定に応じて最適なカメラを起動
+   * デフォルト（cameraMode: 'native'）ではOSの標準カメラを直接起動してくっきり撮影
+   */
+  function openSmart(options = {}) {
+    const settings = window.MeishiDB ? window.MeishiDB.getSettings() : {};
+    if ((settings.cameraMode || 'native') === 'native') {
+      openNativeDirect(options);
+    } else {
+      open(options);
+    }
+  }
+
+  /**
+   * ユーザージェスチャー内で同期的にOS標準カメラを直接起動
+   */
+  function openNativeDirect(options = {}) {
+    const e = els();
+    directNativeSession = {
+      initialFront: options.initialFront || null,
+      initialBack: options.initialBack || null,
+      startSide: options.startSide || 'front',
+      capturedAt: options.capturedAt || null,
+      onComplete: options.onComplete || null
+    };
+    e.inputNative.value = '';
+    e.inputNative.click();
+  }
+
   async function open(options = {}) {
+    directNativeSession = null;
     capturedFront = options.initialFront || null;
     capturedBack = options.initialBack || null;
     capturedAt = options.capturedAt || null;
@@ -488,11 +519,26 @@ window.MeishiCamera = (function () {
 
   async function handleFileSelected(event) {
     const file = event.target.files && event.target.files[0];
-    if (!file) return;
+    if (!file) {
+      directNativeSession = null;
+      return;
+    }
     try {
       const optimized = await optimizeImageFile(file);
+      if (directNativeSession) {
+        const sess = directNativeSession;
+        directNativeSession = null;
+        const result = {
+          front: sess.startSide === 'back' ? sess.initialFront : optimized,
+          back: sess.startSide === 'back' ? optimized : sess.initialBack,
+          capturedAt: sess.capturedAt || new Date().toISOString()
+        };
+        if (sess.onComplete) sess.onComplete(result);
+        return;
+      }
       onImageCaptured(optimized);
     } catch (err) {
+      directNativeSession = null;
       window.MeishiAppToast && window.MeishiAppToast('画像の読み込みに失敗しました', 'error');
     }
   }
@@ -547,6 +593,8 @@ window.MeishiCamera = (function () {
   return {
     init,
     open,
+    openSmart,
+    openNativeDirect,
     close,
     optimizeImageFile
   };

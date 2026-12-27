@@ -221,7 +221,8 @@ window.MeishiDB = (function () {
       googleClientId: '',
       autoSyncDrive: true,
       lastSyncAt: null,
-      driveUserEmail: ''
+      driveUserEmail: '',
+      cameraMode: 'native' // 'native'（標準カメラ直接起動・推奨）| 'inapp'（アプリ内カメラ）
     };
     try {
       const raw = localStorage.getItem(SETTINGS_KEY);
