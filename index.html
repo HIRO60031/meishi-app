@@ -1,0 +1,731 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#1A56DB" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="MeishiHub" />
+  <title>MeishiHub - 名刺管理</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" href="./icons/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="./icons/icon.svg" />
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- トップヘッダー -->
+    <header class="app-header">
+      <div class="header-top">
+        <div class="brand">
+          <img src="./icons/icon.svg" alt="" class="brand-icon" />
+          <div class="brand-text">
+            <h1 class="brand-title">MeishiHub</h1>
+            <span id="card-count-badge" class="count-pill">0枚</span>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button id="btn-lock-now" class="icon-btn lock-btn hidden" title="今すぐ画面をロック" aria-label="今すぐ画面をロック">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="11" width="18" height="11" rx="2"/>
+              <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+            </svg>
+          </button>
+          <button id="btn-sync-header" class="icon-chip" title="Google Drive同期" aria-label="Google Drive同期">
+            <span id="sync-dot" class="sync-dot offline"></span>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+              <path d="M3 3v5h5"/>
+              <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+              <path d="M16 16h5v5"/>
+            </svg>
+            <span id="sync-label" class="sync-label">未連携</span>
+          </button>
+          <button id="btn-manual-add" class="icon-btn" title="手入力で名刺を追加" aria-label="手入力で名刺を追加">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="12" y1="5" x2="12" y2="19"/>
+              <line x1="5" y1="12" x2="19" y2="12"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- 検索バー（名刺・会社・お気に入り画面で表示） -->
+      <div id="search-area" class="search-area">
+        <div class="search-input-wrap">
+          <svg class="search-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="8"/>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+          </svg>
+          <input id="search-input" type="search" placeholder="氏名・ふりがな・会社・部署・メモ・電話で検索" autocomplete="off" />
+          <button id="btn-search-clear" class="search-clear hidden" aria-label="検索をクリア">&times;</button>
+        </div>
+
+        <!-- 並び替え・振り分けコントロール -->
+        <div id="sort-bar" class="sort-bar">
+          <div class="sort-pills" role="tablist" aria-label="並び替え">
+            <button class="sort-pill active" data-sort="name" role="tab" aria-selected="true">名前順 (あ〜)</button>
+            <button class="sort-pill" data-sort="company" role="tab" aria-selected="false">会社名順 (あ〜)</button>
+            <button class="sort-pill" data-sort="capturedAt" role="tab" aria-selected="false">取込日時順</button>
+          </div>
+          <button id="btn-sort-dir" class="sort-dir-btn" title="昇順・降順を切り替え" aria-label="昇順・降順を切り替え">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 5v14"/>
+              <path d="m19 12-7 7-7-7"/>
+            </svg>
+          </button>
+        </div>
+
+        <!-- タグフィルタバー（タグが存在するときのみ表示） -->
+        <div id="tag-filter-bar" class="tag-filter-bar hidden"></div>
+      </div>
+    </header>
+
+    <!-- メインコンテンツ領域（大画面では2ペイン対応） -->
+    <div class="workspace-body">
+      <main id="main-content" class="main-content">
+        <!-- 1. 名刺一覧ビュー -->
+        <section id="view-cards" class="view active" aria-label="名刺一覧">
+          <div id="cards-list-container" class="cards-list-container"></div>
+          <!-- 五十音クイックインデックスバー（名前順・会社名順のとき表示） -->
+          <nav id="kana-index-bar" class="kana-index-bar" aria-label="五十音インデックス"></nav>
+        </section>
+
+        <!-- 2. 会社別一覧ビュー -->
+        <section id="view-companies" class="view" aria-label="会社一覧">
+          <div id="companies-list-container" class="companies-list-container"></div>
+          <nav id="company-kana-index-bar" class="kana-index-bar" aria-label="会社五十音インデックス"></nav>
+        </section>
+
+        <!-- 3. お気に入り・メモ一覧ビュー -->
+        <section id="view-favorites" class="view" aria-label="お気に入り">
+          <div class="sub-tabs">
+            <button class="sub-tab active" data-favmode="starred">★ お気に入り</button>
+            <button class="sub-tab" data-favmode="memos">📝 メモ付き名刺</button>
+            <button class="sub-tab" data-favmode="recent">🕒 最近の取り込み</button>
+          </div>
+          <div id="favorites-list-container" class="cards-list-container"></div>
+        </section>
+
+        <!-- 4. 設定・同期・バックアップビュー -->
+        <section id="view-settings" class="view" aria-label="設定">
+          <div class="settings-container">
+            <!-- セキュリティ・プライバシー保護カード -->
+            <div class="settings-card">
+              <div class="settings-card-header">
+                <div class="settings-icon security-bg">
+                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                    <path d="M9 12l2 2 4-4"/>
+                  </svg>
+                </div>
+                <div>
+                  <h2>セキュリティ・プライバシー保護</h2>
+                  <p id="security-status-text" class="settings-sub">アプリロック未設定（パスコード設定を推奨）</p>
+                </div>
+              </div>
+
+              <!-- パスコードロック未設定時 -->
+              <div id="security-setup-box">
+                <button id="btn-enable-pin" class="btn btn-primary full-width">🔒 パスコードロックを設定（4〜8桁）</button>
+              </div>
+
+              <!-- パスコードロック有効時 -->
+              <div id="security-active-box" class="security-active-box hidden">
+                <div class="btn-row">
+                  <button id="btn-change-pin" class="btn btn-secondary">パスコード変更</button>
+                  <button id="btn-disable-pin" class="btn btn-outline-danger">ロック解除</button>
+                </div>
+
+                <div class="form-group" style="margin-bottom:0">
+                  <label for="select-autolock">自動ロックのタイミング</label>
+                  <select id="select-autolock">
+                    <option value="immediate">アプリを離れたらすぐロック（最も安全）</option>
+                    <option value="60">1分後に自動ロック</option>
+                    <option value="300">5分後に自動ロック</option>
+                    <option value="900">15分後に自動ロック</option>
+                    <option value="manual">手動ロックのみ（起動時ロック）</option>
+                  </select>
+                </div>
+
+                <label class="toggle-row">
+                  <span>アプリ切替時に名刺画面を隠す（のぞき見防止）</span>
+                  <input id="toggle-privacy-shield" type="checkbox" checked />
+                </label>
+
+                <div id="biometric-row" class="biometric-box">
+                  <div class="biometric-info">
+                    <strong>生体認証（Face ID / 指紋認証）</strong>
+                    <span id="biometric-status-text" class="field-hint">対応スマホでパスコード入力を省略して解除できます</span>
+                  </div>
+                  <button id="btn-toggle-biometric" class="btn btn-secondary">有効にする</button>
+                </div>
+              </div>
+
+              <!-- Google Drive エンドツーエンド暗号化 -->
+              <div class="drive-encrypt-box">
+                <label class="toggle-row">
+                  <span>Google Drive の保存データを暗号化（AES-256）</span>
+                  <input id="toggle-drive-encrypt" type="checkbox" />
+                </label>
+                <div id="drive-encrypt-fields" class="hidden">
+                  <div class="form-group" style="margin-top:8px;margin-bottom:8px">
+                    <label for="input-encrypt-passphrase">暗号化パスフレーズ（別端末と同期する際も同一文字を入力）</label>
+                    <div class="password-wrap">
+                      <input id="input-encrypt-passphrase" type="password" placeholder="推測されにくい英数字・記号" autocomplete="off" />
+                      <button id="btn-toggle-enc-vis" class="btn-ghost-sm" type="button">表示</button>
+                    </div>
+                  </div>
+                  <button id="btn-save-encrypt-config" class="btn btn-secondary full-width">暗号化設定を保存</button>
+                  <p class="field-hint">ONにすると、Google Drive上の名刺データ（cards.json）と名刺画像の両方が端末内でAES-256-GCM暗号化されてから保存されるため、Drive上を直接見られても中身は一切読めません。</p>
+                </div>
+              </div>
+
+              <details class="setup-guide">
+                <summary>他の人に見られない仕組みと安全な公開方法</summary>
+                <ol>
+                  <li><strong>データはあなた専用：</strong>このアプリをWebに公開しても、名刺データはあなたの端末内とご自身のGoogle Drive（非公開フォルダ）にのみ保存されます。他の人がURLを開いてもあなたの名刺は一切表示されません。</li>
+                  <li><strong>URL自体も非公開にしたい場合：</strong>Cloudflare Pages + <strong>Cloudflare Access（無料）</strong>を使うと、あなたのGoogleアカウント認証を通過しない限りアプリの画面自体も開けないようにできます。</li>
+                  <li><strong>端末ロック：</strong>上のパスコード＋生体認証＋「アプリを離れたらすぐロック」をONにすれば、スマホを他人に見られても名刺を守れます。</li>
+                </ol>
+              </details>
+            </div>
+
+            <!-- Google Drive 同期カード -->
+            <div class="settings-card">
+              <div class="settings-card-header">
+                <div class="settings-icon drive-bg">
+                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M12 3 2 20h7l10-17z"/>
+                    <path d="M12 3l10 17h-7L5 3"/>
+                    <path d="M2 20h20"/>
+                  </svg>
+                </div>
+                <div>
+                  <h2>Google Drive データ保存・同期</h2>
+                  <p id="drive-status-text" class="settings-sub">未連携（現在は端末内に保存中）</p>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label for="input-google-client-id">Google OAuth クライアントID</label>
+                <input id="input-google-client-id" type="text" placeholder="xxxxxxxxxxxx-xxxxxxxx.apps.googleusercontent.com" autocomplete="off" />
+                <p class="field-hint">ご自身の Google Cloud プロジェクトの OAuth 2.0 クライアントID（Webアプリケーション用）を入力します。保存先フォルダ <code>MeishiHub_Data</code> に名刺データと画像を自動保存します。</p>
+              </div>
+
+              <div class="btn-row">
+                <button id="btn-save-drive-config" class="btn btn-secondary">クライアントID保存</button>
+                <button id="btn-drive-connect" class="btn btn-primary">Googleアカウント連携</button>
+              </div>
+
+              <div id="drive-connected-controls" class="drive-connected-box hidden">
+                <div class="drive-meta">
+                  <span id="drive-user-email" class="drive-user"></span>
+                  <span id="drive-last-sync" class="drive-sync-time">最終同期: なし</span>
+                </div>
+                <label class="toggle-row">
+                  <span>登録・編集時に自動でGoogle Driveへ同期</span>
+                  <input id="toggle-auto-sync" type="checkbox" checked />
+                </label>
+                <div class="btn-row">
+                  <button id="btn-drive-sync-now" class="btn btn-primary">今すぐ双方向同期</button>
+                  <button id="btn-drive-disconnect" class="btn btn-outline-danger">連携解除</button>
+                </div>
+              </div>
+
+              <details class="setup-guide">
+                <summary>Google Drive 連携のセットアップ手順（3ステップ）</summary>
+                <ol>
+                  <li><a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud Console</a> でプロジェクトを作成し、「APIとサービス」→「ライブラリ」から <strong>Google Drive API</strong> を有効にします。</li>
+                  <li>「OAuth同意画面」で外部（テスト）を作成し、自分のGmailアドレスをテストユーザーに追加します。</li>
+                  <li>「認証情報」→「認証情報を作成」→「OAuthクライアントID（ウェブアプリケーション）」を作成し、「承認済みのJavaScript生成元」にこのアプリのURL（例: <code>https://あなたのドメイン</code> や <code>http://localhost:8080</code>）を登録して、発行されたクライアントIDを上に貼り付けてください。</li>
+                </ol>
+              </details>
+            </div>
+
+            <!-- 高性能OCR設定カード -->
+            <div class="settings-card">
+              <div class="settings-card-header">
+                <div class="settings-icon ocr-bg">
+                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M12 2a4 4 0 0 1 4 4v2a4 4 0 0 1-8 0V6a4 4 0 0 1 4-4z"/>
+                    <path d="M4 13v2a8 8 0 0 0 16 0v-2"/>
+                    <path d="M2 7h3M19 7h3M2 17h3M19 17h3"/>
+                  </svg>
+                </div>
+                <div>
+                  <h2>高性能 AI OCR（Gemini Vision）</h2>
+                  <p class="settings-sub">日本語名刺の氏名・ふりがな・会社名・部署・連絡先を高精度抽出</p>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label for="input-gemini-key">Gemini API キー</label>
+                <div class="password-wrap">
+                  <input id="input-gemini-key" type="password" placeholder="AIzaSy..." autocomplete="off" />
+                  <button id="btn-toggle-key-vis" class="btn-ghost-sm" type="button">表示</button>
+                </div>
+                <p class="field-hint">APIキーはこの端末のブラウザ内にのみ保存され、GoogleのGemini APIへ直接送信されます。</p>
+              </div>
+
+              <div class="form-group">
+                <label for="select-gemini-model">使用モデル</label>
+                <select id="select-gemini-model">
+                  <option value="gemini-2.5-flash">gemini-2.5-flash（推奨・高精度＆高速）</option>
+                  <option value="gemini-2.0-flash">gemini-2.0-flash（高速・安定）</option>
+                  <option value="gemini-2.5-pro">gemini-2.5-pro（最高精度）</option>
+                </select>
+              </div>
+
+              <div class="btn-row">
+                <button id="btn-save-ocr-config" class="btn btn-primary">OCR設定を保存</button>
+                <button id="btn-test-ocr-config" class="btn btn-secondary">接続テスト</button>
+              </div>
+
+              <details class="setup-guide">
+                <summary>Gemini API キーの取得方法（無料枠あり）</summary>
+                <ol>
+                  <li><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a> にGoogleアカウントでログインします。</li>
+                  <li>「APIキーを作成（Create API key）」をクリックしてキーをコピーし、上の入力欄に貼り付けて保存します。</li>
+                  <li>カメラで名刺を撮影すると、氏名・会社名の<strong>ふりがな</strong>まで自動推定されるため、「あ〜わ行」への振り分けが自動で行われます。</li>
+                </ol>
+              </details>
+            </div>
+
+            <!-- データ管理・バックアップカード -->
+            <div class="settings-card">
+              <div class="settings-card-header">
+                <div class="settings-icon data-bg">
+                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">
+                    <ellipse cx="12" cy="5" rx="9" ry="3"/>
+                    <path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/>
+                    <path d="M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3"/>
+                  </svg>
+                </div>
+                <div>
+                  <h2>データ管理・エクスポート</h2>
+                  <p id="storage-stats-text" class="settings-sub">ローカル保存中の名刺数を確認中...</p>
+                </div>
+              </div>
+
+              <div class="action-grid">
+                <button id="btn-export-json" class="btn btn-secondary">JSONバックアップ保存</button>
+                <button id="btn-import-json" class="btn btn-secondary">JSONから復元</button>
+                <button id="btn-export-csv" class="btn btn-secondary">CSV出力 (Excel用)</button>
+                <button id="btn-load-sample" class="btn btn-secondary">サンプル名刺を追加</button>
+              </div>
+              <input id="file-import-json" type="file" accept="application/json,.json" class="hidden" />
+
+              <div class="danger-zone">
+                <button id="btn-clear-all" class="btn btn-outline-danger full-width">ローカルの全名刺データを初期化</button>
+              </div>
+            </div>
+
+            <!-- スマホへのインストール案内 -->
+            <div class="settings-card">
+              <div class="settings-card-header">
+                <div class="settings-icon pwa-bg">
+                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="5" y="2" width="14" height="20" rx="2"/>
+                    <line x1="12" y1="18" x2="12.01" y2="18"/>
+                  </svg>
+                </div>
+                <div>
+                  <h2>スマホのホーム画面に追加（PWA）</h2>
+                  <p class="settings-sub">アプリのようにフルスクリーンで素早く起動できます</p>
+                </div>
+              </div>
+              <button id="btn-install-pwa" class="btn btn-primary full-width hidden">この端末にアプリをインストール</button>
+              <div class="pwa-tips">
+                <p><strong>iPhone (Safari):</strong> 下部の共有ボタン（□↑）→「ホーム画面に追加」</p>
+                <p><strong>Android (Chrome):</strong> 右上メニュー（︙）→「アプリをインストール」または「ホーム画面に追加」</p>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- 大画面（PC/タブレット）用の右ペイン詳細プレビュー -->
+      <aside id="desktop-detail-pane" class="desktop-detail-pane">
+        <div class="desktop-empty-detail">
+          <svg viewBox="0 0 24 24" width="48" height="48" fill="none" stroke="currentColor" stroke-width="1.4">
+            <rect x="2" y="4" width="20" height="16" rx="2"/>
+            <circle cx="8" cy="10" r="2"/>
+            <path d="M5 16c0-1.7 1.3-3 3-3s3 1.3 3 3"/>
+            <line x1="14" y1="9" x2="19" y2="9"/>
+            <line x1="14" y1="13" x2="19" y2="13"/>
+          </svg>
+          <p>名刺を選択すると詳細・画像・メモが表示されます</p>
+        </div>
+      </aside>
+    </div>
+
+    <!-- ボトムナビゲーション（Eight / MyBridge 風） -->
+    <nav class="bottom-nav" aria-label="メインメニュー">
+      <button class="nav-item active" data-view="cards">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2" y="4" width="20" height="16" rx="2"/>
+          <circle cx="8" cy="10" r="2"/>
+          <path d="M5 16c0-1.5 1.3-2.5 3-2.5s3 1 3 2.5"/>
+          <line x1="14" y1="9" x2="19" y2="9"/>
+          <line x1="14" y1="13" x2="18" y2="13"/>
+        </svg>
+        <span>名刺</span>
+      </button>
+
+      <button class="nav-item" data-view="companies">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 21h18"/>
+          <path d="M5 21V7l8-4v18"/>
+          <path d="M19 21V11l-6-4"/>
+          <path d="M9 9v.01M9 12v.01M9 15v.01M9 18v.01"/>
+        </svg>
+        <span>会社</span>
+      </button>
+
+      <div class="nav-fab-slot">
+        <button id="btn-scan-fab" class="scan-fab" aria-label="名刺を撮影して登録">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+            <circle cx="12" cy="13" r="4"/>
+          </svg>
+        </button>
+        <span class="fab-label">撮影</span>
+      </div>
+
+      <button class="nav-item" data-view="favorites">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+        </svg>
+        <span>お気に入り</span>
+      </button>
+
+      <button class="nav-item" data-view="settings">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+        </svg>
+        <span>設定</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- ========== モーダル群 ========== -->
+
+  <!-- 撮影方法選択 / カメラ撮影モーダル -->
+  <div id="modal-camera" class="modal fullscreen-modal hidden" role="dialog" aria-modal="true" aria-label="名刺撮影">
+    <div class="camera-shell">
+      <div class="camera-topbar">
+        <button id="btn-camera-close" class="camera-ctrl-btn" aria-label="閉じる">&times;</button>
+        <div class="camera-step-badge" id="camera-step-badge">表面を撮影</div>
+        <button id="btn-camera-switch" class="camera-ctrl-btn" title="カメラ切替" aria-label="カメラ切替">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/>
+            <path d="M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5"/>
+            <circle cx="12" cy="12" r="3"/>
+            <path d="m18 22-3-3 3-3"/>
+            <path d="m6 2 3 3-3 3"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="camera-viewport">
+        <video id="camera-video" autoplay playsinline muted></video>
+        <canvas id="camera-canvas" class="hidden"></canvas>
+
+        <!-- 名刺枠ガイドオーバーレイ（91:55） -->
+        <div id="camera-guide-overlay" class="camera-guide-overlay">
+          <div class="guide-frame">
+            <span class="corner tl"></span>
+            <span class="corner tr"></span>
+            <span class="corner bl"></span>
+            <span class="corner br"></span>
+            <span class="guide-hint" id="camera-guide-hint">名刺を枠内に合わせてください</span>
+          </div>
+        </div>
+
+        <!-- カメラ非対応/権限拒否時のフォールバック -->
+        <div id="camera-fallback" class="camera-fallback hidden">
+          <svg viewBox="0 0 24 24" width="48" height="48" fill="none" stroke="currentColor" stroke-width="1.6">
+            <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+            <circle cx="12" cy="13" r="4"/>
+          </svg>
+          <p id="camera-fallback-msg">標準カメラまたは写真ライブラリから名刺を選択してください</p>
+          <div class="fallback-actions">
+            <button id="btn-native-camera" class="btn btn-primary">標準カメラで撮影</button>
+            <button id="btn-pick-gallery-fallback" class="btn btn-secondary">アルバムから選択</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 撮影済みサムネイル確認バー -->
+      <div class="camera-captures-bar">
+        <div class="capture-slot" id="slot-front">
+          <span class="slot-label">表</span>
+          <img id="thumb-front" class="hidden" alt="名刺表面" />
+          <span class="slot-empty">未撮影</span>
+        </div>
+        <div class="capture-slot" id="slot-back">
+          <span class="slot-label">裏 (任意)</span>
+          <img id="thumb-back" class="hidden" alt="名刺裏面" />
+          <span class="slot-empty">任意</span>
+        </div>
+        <button id="btn-camera-proceed" class="btn btn-primary btn-proceed hidden">OCR読み取りへ →</button>
+      </div>
+
+      <div class="camera-bottombar">
+        <button id="btn-pick-gallery" class="camera-side-btn">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="3" width="18" height="18" rx="2"/>
+            <circle cx="8.5" cy="8.5" r="1.5"/>
+            <polyline points="21 15 16 10 5 21"/>
+          </svg>
+          <span>アルバム</span>
+        </button>
+
+        <button id="btn-shutter" class="shutter-btn" aria-label="シャッターを切る">
+          <span class="shutter-inner"></span>
+        </button>
+
+        <button id="btn-native-camera-bar" class="camera-side-btn">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/>
+            <circle cx="12" cy="13" r="3"/>
+          </svg>
+          <span>標準カメラ</span>
+        </button>
+      </div>
+
+      <input id="input-native-camera" type="file" accept="image/*" capture="environment" class="hidden" />
+      <input id="input-gallery-file" type="file" accept="image/*" class="hidden" />
+    </div>
+  </div>
+
+  <!-- 名刺詳細モーダル（モバイル用フルスクリーン） -->
+  <div id="modal-detail" class="modal slide-modal hidden" role="dialog" aria-modal="true" aria-label="名刺詳細">
+    <div id="mobile-detail-host" class="modal-sheet"></div>
+  </div>
+
+  <!-- 名刺登録・編集＆OCR確認モーダル -->
+  <div id="modal-editor" class="modal slide-modal hidden" role="dialog" aria-modal="true" aria-label="名刺の登録・編集">
+    <div class="modal-sheet editor-sheet">
+      <div class="sheet-header">
+        <button id="btn-editor-cancel" class="text-btn">キャンセル</button>
+        <h2 id="editor-title">名刺を登録</h2>
+        <button id="btn-editor-save" class="text-btn primary">保存</button>
+      </div>
+
+      <div class="editor-body">
+        <!-- 名刺画像プレビュー＆OCR実行エリア -->
+        <div class="editor-image-box">
+          <div class="editor-image-tabs">
+            <button type="button" class="img-tab active" data-side="front">表面</button>
+            <button type="button" class="img-tab" data-side="back">裏面</button>
+            <div class="spacer"></div>
+            <button type="button" id="btn-run-ocr" class="btn-ocr-pill">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2">
+                <path d="M12 3l1.9 5.8H20l-4.9 3.6 1.9 5.8L12 14.6 7 18.2l1.9-5.8L4 8.8h6.1z"/>
+              </svg>
+              AI OCR読み取り
+            </button>
+          </div>
+
+          <div class="editor-preview-stage" id="editor-preview-stage">
+            <img id="editor-preview-img" class="hidden" alt="名刺プレビュー" />
+            <div id="editor-no-img" class="editor-no-img">
+              <span>名刺画像が未設定です</span>
+            </div>
+            <!-- OCRスキャン中オーバーレイ -->
+            <div id="ocr-scanning-overlay" class="ocr-scanning-overlay hidden">
+              <div class="scan-laser"></div>
+              <div class="scan-status-pill">AIが高性能OCR解析中...</div>
+            </div>
+          </div>
+
+          <div class="editor-image-actions">
+            <button type="button" id="btn-editor-retake" class="btn-ghost-sm">カメラで撮影</button>
+            <button type="button" id="btn-editor-upload" class="btn-ghost-sm">画像を選択</button>
+            <button type="button" id="btn-editor-remove-img" class="btn-ghost-sm danger hidden">画像を削除</button>
+          </div>
+          <input id="input-editor-img" type="file" accept="image/*" class="hidden" />
+        </div>
+
+        <!-- 名刺フォーム -->
+        <form id="card-form" class="card-form" novalidate>
+          <input type="hidden" id="field-id" />
+
+          <div class="form-section-title">基本情報</div>
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label for="field-name">氏名 <span class="req">*</span></label>
+              <input id="field-name" type="text" placeholder="山田 太郎" required />
+            </div>
+            <div class="form-group">
+              <label for="field-nameKana">氏名ふりがな（あ〜行振分）</label>
+              <input id="field-nameKana" type="text" placeholder="やまだ たろう" />
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label for="field-company">会社名・組織名</label>
+              <input id="field-company" type="text" placeholder="株式会社サンプル商事" />
+            </div>
+            <div class="form-group">
+              <label for="field-companyKana">会社ふりがな（あ〜行振分）</label>
+              <input id="field-companyKana" type="text" placeholder="さんぷるしょうじ" />
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label for="field-department">部署</label>
+              <input id="field-department" type="text" placeholder="営業本部 第一営業部" />
+            </div>
+            <div class="form-group">
+              <label for="field-title">役職</label>
+              <input id="field-title" type="text" placeholder="課長" />
+            </div>
+          </div>
+
+          <div class="form-section-title">連絡先</div>
+          <div class="form-group">
+            <label for="field-email">メールアドレス</label>
+            <input id="field-email" type="email" placeholder="yamada@example.co.jp" />
+          </div>
+
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label for="field-mobile">携帯電話</label>
+              <input id="field-mobile" type="tel" placeholder="090-1234-5678" />
+            </div>
+            <div class="form-group">
+              <label for="field-phone">固定・代表電話</label>
+              <input id="field-phone" type="tel" placeholder="03-1234-5678" />
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label for="field-fax">FAX</label>
+              <input id="field-fax" type="tel" placeholder="03-1234-5679" />
+            </div>
+            <div class="form-group">
+              <label for="field-postalCode">郵便番号</label>
+              <input id="field-postalCode" type="text" placeholder="100-0001" />
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="field-address">住所</label>
+            <input id="field-address" type="text" placeholder="東京都千代田区千代田1-1 サンプルビル5F" />
+          </div>
+
+          <div class="form-group">
+            <label for="field-website">Webサイト</label>
+            <input id="field-website" type="url" placeholder="https://example.co.jp" />
+          </div>
+
+          <div class="form-section-title">取り込み日時・タグ・メモ</div>
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label for="field-capturedAt">取り込み日時</label>
+              <input id="field-capturedAt" type="datetime-local" />
+            </div>
+            <div class="form-group">
+              <label for="field-metAt">交換場所・きっかけ</label>
+              <input id="field-metAt" type="text" placeholder="展示会・初回商談など" />
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="field-tags">タグ（カンマ・スペース区切り）</label>
+            <input id="field-tags" type="text" placeholder="取引先, 展示会2026, 重要" />
+          </div>
+
+          <div class="form-group">
+            <label for="field-initialMemo">メモ（登録時にタイムラインへ追加）</label>
+            <textarea id="field-initialMemo" rows="3" placeholder="商談内容、次回アクション、特徴など自由にメモできます"></textarea>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- 画像拡大ライトボックス -->
+  <div id="modal-lightbox" class="modal lightbox-modal hidden" role="dialog" aria-modal="true" aria-label="名刺画像拡大">
+    <button id="btn-lightbox-close" class="lightbox-close" aria-label="閉じる">&times;</button>
+    <div class="lightbox-stage">
+      <img id="lightbox-img" alt="名刺拡大画像" />
+    </div>
+    <div class="lightbox-footer">
+      <button id="btn-lightbox-flip" class="btn btn-secondary hidden">裏表を切り替え</button>
+    </div>
+  </div>
+
+  <!-- のぞき見防止プライバシーシールド（バックグラウンド切替・タスク画面対策） -->
+  <div id="privacy-shield" class="privacy-shield hidden" aria-hidden="true">
+    <img src="./icons/icon.svg" alt="" class="shield-icon" />
+    <div class="shield-title">MeishiHub</div>
+    <div class="shield-sub">プライバシー保護中</div>
+  </div>
+
+  <!-- アプリロック画面（パスコード＋生体認証） -->
+  <div id="lock-screen" class="lock-screen hidden" role="dialog" aria-modal="true" aria-label="アプリロック">
+    <div class="lock-card">
+      <div class="lock-header">
+        <div class="lock-icon-badge">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="11" width="18" height="11" rx="2"/>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+          </svg>
+        </div>
+        <h2 id="lock-title">MeishiHub はロックされています</h2>
+        <p id="lock-subtitle">パスコードを入力してください</p>
+      </div>
+
+      <div id="pin-dots" class="pin-dots" aria-live="polite"></div>
+      <div id="lock-error" class="lock-error" role="alert"></div>
+
+      <div class="pin-keypad">
+        <button type="button" class="pin-key" data-digit="1">1</button>
+        <button type="button" class="pin-key" data-digit="2">2</button>
+        <button type="button" class="pin-key" data-digit="3">3</button>
+        <button type="button" class="pin-key" data-digit="4">4</button>
+        <button type="button" class="pin-key" data-digit="5">5</button>
+        <button type="button" class="pin-key" data-digit="6">6</button>
+        <button type="button" class="pin-key" data-digit="7">7</button>
+        <button type="button" class="pin-key" data-digit="8">8</button>
+        <button type="button" class="pin-key" data-digit="9">9</button>
+        <button type="button" id="btn-lock-cancel" class="pin-key pin-key-text pin-key-invisible">戻る</button>
+        <button type="button" class="pin-key" data-digit="0">0</button>
+        <button type="button" id="btn-pin-back" class="pin-key pin-key-text" aria-label="1文字削除">⌫</button>
+      </div>
+
+      <div class="lock-footer-actions">
+        <button type="button" id="btn-pin-submit" class="btn btn-primary full-width hidden">決定</button>
+        <button type="button" id="btn-lock-biometric" class="btn btn-bio full-width hidden">
+          🔐 Face ID / 指紋認証で解除
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- トースト通知 -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- Google Identity Services (オンライン時のみ読込・オフラインでも動作阻害しない) -->
+  <script async defer src="https://accounts.google.com/gsi/client"></script>
+
+  <!-- アプリモジュール（file:// でも HTTP(S) でも動作する順序ロード） -->
+  <script src="./js/kana.js"></script>
+  <script src="./js/db.js"></script>
+  <script src="./js/security.js"></script>
+  <script src="./js/camera.js"></script>
+  <script src="./js/ocr.js"></script>
+  <script src="./js/drive.js"></script>
+  <script src="./js/sample.js"></script>
+  <script src="./js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+{
+  "name": "MeishiHub - 名刺管理アプリ",
+  "short_name": "MeishiHub",
+  "description": "スマホカメラで名刺をスキャン・高性能AI OCR読み取り・五十音順整理・Google Drive自動同期に対応した名刺管理アプリ",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F4F6FA",
+  "theme_color": "#1A56DB",
+  "lang": "ja",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

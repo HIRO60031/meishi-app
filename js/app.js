@@ -1,0 +1,1531 @@
+/**
+ * MeishiHub メインアプリケーション
+ * Eight / MyBridge 風のモバイルファーストUI・五十音振分・カメラ・OCR・メモ・Google Drive同期を統合
+ */
+(function () {
+  const state = {
+    cards: [],
+    imageCache: new Map(), // `${cardId}_${side}` -> dataUrl
+    view: 'cards', // 'cards' | 'companies' | 'favorites' | 'settings'
+    sortBy: 'name', // 'name' | 'company' | 'capturedAt'
+    sortDir: 'asc', // 'asc' | 'desc'
+    searchQuery: '',
+    activeTag: '',
+    favMode: 'starred', // 'starred' | 'memos' | 'recent'
+    selectedCardId: null,
+    detailSide: 'front',
+    collapsedCompanies: new Set(),
+    editor: {
+      cardId: null,
+      frontImage: null,
+      backImage: null,
+      activeSide: 'front',
+      existingMemos: [],
+      existingStarred: false,
+      existingCreatedAt: null
+    },
+    lightbox: {
+      front: null,
+      back: null,
+      side: 'front'
+    },
+    deferredInstallPrompt: null,
+    autoSyncTimer: null
+  };
+
+  // ========== ユーティリティ ==========
+  function escapeHtml(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function showToast(message, type = 'info') {
+    const container = document.getElementById('toast-container');
+    if (!container) return;
+    const el = document.createElement('div');
+    el.className = `toast ${type}`;
+    el.textContent = message;
+    container.appendChild(el);
+    setTimeout(() => {
+      el.style.opacity = '0';
+      el.style.transition = 'opacity 0.25s';
+      setTimeout(() => el.remove(), 260);
+    }, 3000);
+  }
+  window.MeishiAppToast = showToast;
+
+  function isDesktopLayout() {
+    return window.innerWidth >= 860;
+  }
+
+  function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      URL.revokeObjectURL(url);
+      a.remove();
+    }, 200);
+  }
+
+  async function getCachedImage(cardId, side = 'front') {
+    const key = `${cardId}_${side}`;
+    if (state.imageCache.has(key)) return state.imageCache.get(key);
+    const dataUrl = await window.MeishiDB.getImage(cardId, side);
+    if (dataUrl) state.imageCache.set(key, dataUrl);
+    return dataUrl;
+  }
+
+  async function preloadThumbnails(cards) {
+    await Promise.all(
+      cards.map(async (c) => {
+        if (c.hasFrontImage && !state.imageCache.has(`${c.id}_front`)) {
+          const img = await window.MeishiDB.getImage(c.id, 'front');
+          if (img) state.imageCache.set(`${c.id}_front`, img);
+        }
+      })
+    );
+  }
+
+  // ========== データ読み込み & フィルタ ==========
+  async function loadCards() {
+    state.cards = await window.MeishiDB.getAllCards(false);
+    await preloadThumbnails(state.cards);
+    document.getElementById('card-count-badge').textContent = `${state.cards.length}枚`;
+    updateStorageStats();
+    renderTagFilterBar();
+    renderCurrentView();
+
+    if (state.selectedCardId) {
+      const exists = state.cards.find((c) => c.id === state.selectedCardId);
+      if (exists) {
+        if (isDesktopLayout() || !document.getElementById('modal-detail').classList.contains('hidden')) {
+          renderDetail(exists);
+        }
+      } else {
+        state.selectedCardId = null;
+        closeMobileDetail();
+        renderDesktopEmptyDetail();
+      }
+    }
+  }
+
+  function getFilteredCards() {
+    const q = window.MeishiKana.normalizeToHiragana(state.searchQuery).toLowerCase();
+    return state.cards.filter((card) => {
+      if (state.activeTag && !(card.tags || []).includes(state.activeTag)) {
+        return false;
+      }
+      if (!q) return true;
+      const haystack = window.MeishiKana.normalizeToHiragana(
+        [
+          card.name,
+          card.nameKana,
+          card.company,
+          card.companyKana,
+          card.department,
+          card.title,
+          card.email,
+          card.phone,
+          card.mobile,
+          card.address,
+          card.metAt,
+          (card.tags || []).join(' '),
+          (card.memos || []).map((m) => m.text).join(' ')
+        ].join(' ')
+      ).toLowerCase();
+      return haystack.includes(q);
+    });
+  }
+
+  // ========== タグフィルタバー ==========
+  function renderTagFilterBar() {
+    const bar = document.getElementById('tag-filter-bar');
+    const tagCount = new Map();
+    state.cards.forEach((c) => {
+      (c.tags || []).forEach((t) => tagCount.set(t, (tagCount.get(t) || 0) + 1));
+    });
+
+    if (tagCount.size === 0) {
+      bar.classList.add('hidden');
+      state.activeTag = '';
+      return;
+    }
+
+    bar.classList.remove('hidden');
+    const sortedTags = Array.from(tagCount.entries()).sort((a, b) => b[1] - a[1]);
+    bar.innerHTML = [
+      `<button class="tag-chip-filter ${!state.activeTag ? 'active' : ''}" data-tag="">すべて</button>`,
+      ...sortedTags.map(
+        ([tag, count]) =>
+          `<button class="tag-chip-filter ${state.activeTag === tag ? 'active' : ''}" data-tag="${escapeHtml(tag)}">#${escapeHtml(tag)} (${count})</button>`
+      )
+    ].join('');
+
+    bar.querySelectorAll('.tag-chip-filter').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.activeTag = btn.dataset.tag || '';
+        renderTagFilterBar();
+        renderCurrentView();
+      });
+    });
+  }
+
+  // ========== ビュー切り替え ==========
+  function switchView(viewName) {
+    state.view = viewName;
+    document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
+    const target = document.getElementById(`view-${viewName}`);
+    if (target) target.classList.add('active');
+
+    document.querySelectorAll('.nav-item').forEach((n) => {
+      n.classList.toggle('active', n.dataset.view === viewName);
+    });
+
+    const searchArea = document.getElementById('search-area');
+    const sortBar = document.getElementById('sort-bar');
+    searchArea.classList.toggle('hidden', viewName === 'settings');
+    sortBar.classList.toggle('hidden', viewName !== 'cards');
+
+    renderCurrentView();
+  }
+
+  function renderCurrentView() {
+    if (state.view === 'cards') renderCardsView();
+    else if (state.view === 'companies') renderCompaniesView();
+    else if (state.view === 'favorites') renderFavoritesView();
+    else if (state.view === 'settings') renderSettingsView();
+  }
+
+  // ========== 名刺行HTML生成 ==========
+  function buildCardRowHtml(card) {
+    const thumb = state.imageCache.get(`${card.id}_front`);
+    const avatarBg = window.MeishiKana.pickAvatarColor(card.company || card.name);
+    const initial = (card.name || card.company || '?').trim().charAt(0);
+    const roleText = [card.department, card.title].filter(Boolean).join(' / ');
+    const memoCount = (card.memos || []).length;
+    const capturedShort = window.MeishiKana.formatDateTime(card.capturedAt);
+    const selectedCls = card.id === state.selectedCardId && isDesktopLayout() ? 'selected' : '';
+
+    return `
+      <div class="card-row ${selectedCls}" data-card-id="${escapeHtml(card.id)}">
+        <div class="card-thumb">
+          ${
+            thumb
+              ? `<img src="${thumb}" alt="${escapeHtml(card.name)}" loading="lazy" />`
+              : `<div class="card-avatar-fallback" style="background:${avatarBg}">${escapeHtml(initial)}</div>`
+          }
+        </div>
+        <div class="card-row-info">
+          <div class="card-row-top">
+            <span class="card-name">${escapeHtml(card.name || '（氏名未入力）')}</span>
+            ${card.nameKana ? `<span class="card-kana">${escapeHtml(card.nameKana)}</span>` : ''}
+          </div>
+          <div class="card-company">${escapeHtml(card.company || '会社未設定')}</div>
+          ${roleText ? `<div class="card-role">${escapeHtml(roleText)}</div>` : ''}
+          <div class="card-meta-line">
+            <span class="meta-badge">🕒 ${escapeHtml(capturedShort)}</span>
+            ${memoCount > 0 ? `<span class="meta-badge memo">📝 メモ ${memoCount}</span>` : ''}
+            ${(card.tags || []).slice(0, 2).map((t) => `<span class="meta-badge tag">#${escapeHtml(t)}</span>`).join('')}
+          </div>
+        </div>
+        <button class="card-star-btn ${card.starred ? 'starred' : ''}" data-star-id="${escapeHtml(card.id)}" aria-label="お気に入り切替">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="${card.starred ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2">
+            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+          </svg>
+        </button>
+      </div>
+    `;
+  }
+
+  function bindCardRowEvents(container) {
+    container.querySelectorAll('.card-row').forEach((row) => {
+      row.addEventListener('click', (e) => {
+        if (e.target.closest('.card-star-btn')) return;
+        const id = row.dataset.cardId;
+        openCardDetail(id);
+      });
+    });
+
+    container.querySelectorAll('.card-star-btn').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const id = btn.dataset.starId;
+        const card = state.cards.find((c) => c.id === id);
+        if (!card) return;
+        card.starred = !card.starred;
+        card.updatedAt = new Date().toISOString();
+        await window.MeishiDB.saveCard(card);
+        scheduleAutoSync();
+        await loadCards();
+      });
+    });
+  }
+
+  // ========== 五十音インデックスバー描画＆ジャンプ ==========
+  function renderKanaIndexBar(barEl, availableKeys, sectionPrefix, scrollContainer) {
+    if (!availableKeys) {
+      barEl.classList.add('hidden');
+      return;
+    }
+    barEl.classList.remove('hidden');
+    const keys = window.MeishiKana.KANA_GROUPS;
+    barEl.innerHTML = keys
+      .map((k) => {
+        const label = k === 'A-Z' ? 'A' : k;
+        const has = availableKeys.has(k);
+        return `<button type="button" class="kana-index-btn ${has ? 'has-items' : ''}" data-key="${k}" aria-label="${k}行へ移動">${label}</button>`;
+      })
+      .join('');
+
+    const jumpTo = (key) => {
+      const target = document.getElementById(`${sectionPrefix}${key}`);
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    };
+
+    barEl.querySelectorAll('.kana-index-btn').forEach((btn) => {
+      btn.addEventListener('click', () => jumpTo(btn.dataset.key));
+    });
+
+    // スマホでの指スライドジャンプ対応
+    barEl.ontouchmove = (e) => {
+      const touch = e.touches[0];
+      const el = document.elementFromPoint(touch.clientX, touch.clientY);
+      if (el && el.classList.contains('kana-index-btn')) {
+        jumpTo(el.dataset.key);
+      }
+    };
+  }
+
+  // ========== 1. 名刺一覧ビュー ==========
+  function renderCardsView() {
+    const container = document.getElementById('cards-list-container');
+    const indexBar = document.getElementById('kana-index-bar');
+    const filtered = getFilteredCards();
+
+    if (state.cards.length === 0) {
+      indexBar.classList.add('hidden');
+      container.classList.add('no-index');
+      container.innerHTML = `
+        <div class="empty-state">
+          <div class="empty-illustration">
+            <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+              <circle cx="12" cy="13" r="4"/>
+            </svg>
+          </div>
+          <h3>名刺をスキャンして始めましょう</h3>
+          <p>スマホカメラで名刺を撮影すると、高性能AI OCRで氏名・ふりがな・会社名・連絡先を自動登録し、あ〜わ行で綺麗に整理します。</p>
+          <div class="empty-actions">
+            <button id="btn-empty-scan" class="btn btn-primary">📷 カメラで名刺を撮影</button>
+            <button id="btn-empty-sample" class="btn btn-secondary">✨ サンプル名刺(7枚)で試す</button>
+            <button id="btn-empty-manual" class="btn btn-secondary">✏️ 手入力で登録</button>
+          </div>
+        </div>
+      `;
+      document.getElementById('btn-empty-scan').addEventListener('click', startScanFlow);
+      document.getElementById('btn-empty-sample').addEventListener('click', handleSeedSamples);
+      document.getElementById('btn-empty-manual').addEventListener('click', () => openEditor(null));
+      return;
+    }
+
+    if (filtered.length === 0) {
+      indexBar.classList.add('hidden');
+      container.classList.add('no-index');
+      container.innerHTML = `
+        <div class="empty-state">
+          <h3>一致する名刺が見つかりません</h3>
+          <p>検索キーワードやタグ条件を変えてお試しください。</p>
+        </div>
+      `;
+      return;
+    }
+
+    const groups = window.MeishiKana.sortAndGroupCards(filtered, state.sortBy, state.sortDir);
+    const useKanaIndex = state.sortBy === 'name' || state.sortBy === 'company';
+    container.classList.toggle('no-index', !useKanaIndex);
+
+    container.innerHTML = groups
+      .map(
+        (g) => `
+        <div class="section-group" id="${escapeHtml(g.id)}">
+          <div class="section-header">
+            <span>${escapeHtml(g.label)}</span>
+            <span class="section-count">${g.cards.length}名</span>
+          </div>
+          ${g.cards.map(buildCardRowHtml).join('')}
+        </div>
+      `
+      )
+      .join('');
+
+    bindCardRowEvents(container);
+
+    if (useKanaIndex) {
+      const avail = new Set(groups.map((g) => g.indexKey));
+      renderKanaIndexBar(indexBar, avail, 'kana-', document.getElementById('view-cards'));
+    } else {
+      indexBar.classList.add('hidden');
+    }
+  }
+
+  // ========== 2. 会社別一覧ビュー ==========
+  function renderCompaniesView() {
+    const container = document.getElementById('companies-list-container');
+    const indexBar = document.getElementById('company-kana-index-bar');
+    const filtered = getFilteredCards();
+
+    if (filtered.length === 0) {
+      indexBar.classList.add('hidden');
+      container.innerHTML = `
+        <div class="empty-state">
+          <h3>表示できる会社がありません</h3>
+          <p>名刺を登録すると、会社ごとに「あ〜わ行」で自動的に整理されます。</p>
+        </div>
+      `;
+      return;
+    }
+
+    const sections = window.MeishiKana.groupByCompany(filtered);
+    container.innerHTML = sections
+      .map(
+        (sec) => `
+        <div class="section-group" id="${escapeHtml(sec.id)}">
+          <div class="section-header">
+            <span>${escapeHtml(sec.label)}</span>
+            <span class="section-count">${sec.companies.length}社</span>
+          </div>
+          ${sec.companies
+            .map((comp) => {
+              const color = window.MeishiKana.pickAvatarColor(comp.name);
+              const initial = window.MeishiKana.stripCorporateTitle(comp.name).charAt(0) || '会';
+              const collapsed = state.collapsedCompanies.has(comp.name);
+              return `
+                <div class="company-card">
+                  <div class="company-header" data-company-toggle="${escapeHtml(comp.name)}">
+                    <div class="company-header-left">
+                      <div class="company-icon-box" style="background:${color}">${escapeHtml(initial)}</div>
+                      <div style="min-width:0">
+                        <div class="company-title">${escapeHtml(comp.name)}</div>
+                        ${comp.kana ? `<div class="company-kana-sub">${escapeHtml(comp.kana)}</div>` : ''}
+                      </div>
+                    </div>
+                    <span class="company-count-badge">${comp.cards.length}名 ${collapsed ? '▸' : '▾'}</span>
+                  </div>
+                  <div class="company-members ${collapsed ? 'hidden' : ''}">
+                    ${comp.cards.map(buildCardRowHtml).join('')}
+                  </div>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      `
+      )
+      .join('');
+
+    container.querySelectorAll('[data-company-toggle]').forEach((hdr) => {
+      hdr.addEventListener('click', () => {
+        const name = hdr.dataset.companyToggle;
+        if (state.collapsedCompanies.has(name)) state.collapsedCompanies.delete(name);
+        else state.collapsedCompanies.add(name);
+        renderCompaniesView();
+      });
+    });
+
+    bindCardRowEvents(container);
+
+    const avail = new Set(sections.map((s) => s.indexKey));
+    renderKanaIndexBar(indexBar, avail, 'comp-kana-', document.getElementById('view-companies'));
+  }
+
+  // ========== 3. お気に入り・メモ・最近ビュー ==========
+  function renderFavoritesView() {
+    const container = document.getElementById('favorites-list-container');
+    container.classList.add('no-index');
+    let list = getFilteredCards();
+
+    if (state.favMode === 'starred') {
+      list = list.filter((c) => c.starred);
+    } else if (state.favMode === 'memos') {
+      list = list.filter((c) => (c.memos || []).length > 0);
+      list.sort((a, b) => {
+        const ma = a.memos[0] ? new Date(a.memos[0].createdAt).getTime() : 0;
+        const mb = b.memos[0] ? new Date(b.memos[0].createdAt).getTime() : 0;
+        return mb - ma;
+      });
+    } else {
+      list = list
+        .slice()
+        .sort((a, b) => new Date(b.capturedAt || 0).getTime() - new Date(a.capturedAt || 0).getTime())
+        .slice(0, 30);
+    }
+
+    if (list.length === 0) {
+      const msgMap = {
+        starred: '★ お気に入りの名刺はまだありません。名刺の星マークをタップして追加できます。',
+        memos: '📝 メモ付きの名刺はまだありません。名刺詳細から商談メモを追加できます。',
+        recent: '🕒 取り込んだ名刺がまだありません。'
+      };
+      container.innerHTML = `<div class="empty-state"><p>${msgMap[state.favMode]}</p></div>`;
+      return;
+    }
+
+    container.innerHTML = list.map(buildCardRowHtml).join('');
+    bindCardRowEvents(container);
+  }
+
+  // ========== 名刺詳細画面（モバイル＆デスクトップ共通レンダリング） ==========
+  async function openCardDetail(cardId) {
+    const card = state.cards.find((c) => c.id === cardId);
+    if (!card) return;
+    state.selectedCardId = cardId;
+    state.detailSide = 'front';
+    renderCurrentView();
+    await renderDetail(card);
+
+    if (!isDesktopLayout()) {
+      document.getElementById('modal-detail').classList.remove('hidden');
+    }
+  }
+
+  function closeMobileDetail() {
+    document.getElementById('modal-detail').classList.add('hidden');
+  }
+
+  function renderDesktopEmptyDetail() {
+    const pane = document.getElementById('desktop-detail-pane');
+    pane.innerHTML = `
+      <div class="desktop-empty-detail">
+        <svg viewBox="0 0 24 24" width="48" height="48" fill="none" stroke="currentColor" stroke-width="1.4">
+          <rect x="2" y="4" width="20" height="16" rx="2"/>
+          <circle cx="8" cy="10" r="2"/>
+          <path d="M5 16c0-1.7 1.3-3 3-3s3 1.3 3 3"/>
+          <line x1="14" y1="9" x2="19" y2="9"/>
+          <line x1="14" y1="13" x2="19" y2="13"/>
+        </svg>
+        <p>名刺を選択すると詳細・画像・メモが表示されます</p>
+      </div>
+    `;
+  }
+
+  async function renderDetail(card) {
+    const frontImg = card.hasFrontImage ? await getCachedImage(card.id, 'front') : null;
+    const backImg = card.hasBackImage ? await getCachedImage(card.id, 'back') : null;
+    if (state.detailSide === 'back' && !backImg) state.detailSide = 'front';
+    const currentImg = state.detailSide === 'back' ? backImg : frontImg;
+
+    const primaryPhone = card.mobile || card.phone || '';
+    const mapUrl = card.address
+      ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent((card.postalCode ? `〒${card.postalCode} ` : '') + card.address)}`
+      : '';
+    const safeWeb = card.website
+      ? (/^https?:\/\//i.test(card.website) ? card.website : `https://${card.website}`)
+      : '';
+
+    const host = isDesktopLayout()
+      ? document.getElementById('desktop-detail-pane')
+      : document.getElementById('mobile-detail-host');
+
+    const roleStr = [card.department, card.title].filter(Boolean).join(' / ');
+    const memosSorted = (card.memos || [])
+      .slice()
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+    host.innerHTML = `
+      <div class="sheet-header">
+        ${isDesktopLayout() ? '<span style="font-size:13px;font-weight:700;color:var(--text-muted)">名刺詳細</span>' : '<button class="text-btn" id="btn-detail-back">← 戻る</button>'}
+        <div style="display:flex;gap:6px;align-items:center">
+          <button class="text-btn" id="btn-detail-star" title="お気に入り">${card.starred ? '★' : '☆'}</button>
+          <button class="text-btn primary" id="btn-detail-edit">編集</button>
+          <button class="text-btn danger" id="btn-detail-delete">削除</button>
+        </div>
+      </div>
+
+      <div class="detail-scroll">
+        <!-- 名刺画像ビューア -->
+        <div class="detail-card-viewer">
+          <div class="detail-card-stage" id="detail-card-stage">
+            ${
+              currentImg
+                ? `<img src="${currentImg}" alt="名刺画像" />`
+                : `<div class="detail-card-placeholder">
+                    <div class="ph-company">${escapeHtml(card.company || '会社未設定')}</div>
+                    <div class="ph-name">${escapeHtml(card.name || '氏名未入力')}</div>
+                    <div class="ph-role">${escapeHtml(roleStr)}</div>
+                  </div>`
+            }
+            ${currentImg ? `<span class="card-side-pill">${state.detailSide === 'front' ? '表面' : '裏面'} · タップで拡大</span>` : ''}
+          </div>
+          <div class="detail-viewer-bar">
+            <div style="display:flex;gap:6px">
+              ${
+                frontImg && backImg
+                  ? `<button class="btn-ghost-sm" id="btn-detail-flip">🔄 ${state.detailSide === 'front' ? '裏面を見る' : '表面を見る'}</button>`
+                  : ''
+              }
+              ${
+                frontImg || backImg
+                  ? `<button class="btn-ghost-sm" id="btn-detail-reocr">✨ AI再読み取り</button>`
+                  : `<button class="btn-ghost-sm" id="btn-detail-add-photo">📷 名刺画像を撮影</button>`
+              }
+            </div>
+            <button class="btn-ghost-sm" id="btn-detail-vcard">👤 連絡先保存(.vcf)</button>
+          </div>
+        </div>
+
+        <!-- 氏名・会社・取り込み日時 -->
+        <div class="detail-identity">
+          <div class="detail-name-row">
+            <div>
+              <h2 class="detail-name">${escapeHtml(card.name || '（氏名未入力）')}</h2>
+              ${card.nameKana ? `<div class="detail-kana">${escapeHtml(card.nameKana)}</div>` : ''}
+            </div>
+          </div>
+          <div class="detail-company-block">
+            <div class="detail-company">${escapeHtml(card.company || '会社未設定')}</div>
+            ${card.companyKana ? `<div class="detail-kana">${escapeHtml(card.companyKana)}</div>` : ''}
+            ${roleStr ? `<div class="detail-dept-title">${escapeHtml(roleStr)}</div>` : ''}
+          </div>
+          <div class="detail-captured-badge">
+            🕒 取り込み日時: ${escapeHtml(window.MeishiKana.formatDateTime(card.capturedAt))}
+          </div>
+          ${card.metAt ? `<div class="detail-kana" style="margin-top:6px">📍 交換場所・きっかけ: ${escapeHtml(card.metAt)}</div>` : ''}
+          ${
+            (card.tags || []).length
+              ? `<div class="tags-list">${card.tags.map((t) => `<span class="tag-pill">#${escapeHtml(t)}</span>`).join('')}</div>`
+              : ''
+          }
+        </div>
+
+        <!-- ワンタップ連絡アクション -->
+        <div class="quick-actions-grid">
+          <a class="quick-action-btn ${primaryPhone ? '' : 'disabled'}" href="${primaryPhone ? `tel:${encodeURIComponent(primaryPhone)}` : '#'}">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+            電話
+          </a>
+          <a class="quick-action-btn ${card.email ? '' : 'disabled'}" href="${card.email ? `mailto:${encodeURIComponent(card.email)}` : '#'}">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
+            メール
+          </a>
+          <a class="quick-action-btn ${mapUrl ? '' : 'disabled'}" href="${mapUrl || '#'}" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+            地図
+          </a>
+          <a class="quick-action-btn ${safeWeb ? '' : 'disabled'}" href="${safeWeb || '#'}" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+            Web
+          </a>
+        </div>
+
+        <!-- 連絡先詳細 -->
+        <div class="detail-section">
+          <h3 class="detail-section-title">連絡先情報</h3>
+          ${buildInfoRow('メールアドレス', card.email, card.email ? `mailto:${card.email}` : null)}
+          ${buildInfoRow('携帯電話', card.mobile, card.mobile ? `tel:${card.mobile}` : null)}
+          ${buildInfoRow('固定・代表電話', card.phone, card.phone ? `tel:${card.phone}` : null)}
+          ${buildInfoRow('FAX', card.fax)}
+          ${buildInfoRow('住所', (card.postalCode ? `〒${card.postalCode} ` : '') + (card.address || ''), mapUrl || null, true)}
+          ${buildInfoRow('Webサイト', card.website, safeWeb || null, true)}
+        </div>
+
+        <!-- タイムラインメモ（商談・やり取り記録） -->
+        <div class="detail-section">
+          <h3 class="detail-section-title">
+            <span>📝 メモ (${memosSorted.length}件)</span>
+          </h3>
+          <div class="memo-composer">
+            <textarea id="detail-new-memo" placeholder="商談内容・次回予定・印象などをメモ..."></textarea>
+            <button id="btn-detail-add-memo" class="btn btn-primary">メモを追加</button>
+          </div>
+          <div class="memo-list">
+            ${
+              memosSorted.length === 0
+                ? '<p style="font-size:13px;color:var(--text-muted);margin:4px 0">まだメモはありません。</p>'
+                : memosSorted
+                    .map(
+                      (m) => `
+                  <div class="memo-item">
+                    <div class="memo-item-head">
+                      <span class="memo-time">${escapeHtml(window.MeishiKana.formatDateTime(m.createdAt))}</span>
+                      <button class="memo-del-btn" data-del-memo="${escapeHtml(m.id)}">削除</button>
+                    </div>
+                    <p class="memo-text">${escapeHtml(m.text)}</p>
+                  </div>
+                `
+                    )
+                    .join('')
+            }
+          </div>
+        </div>
+      </div>
+    `;
+
+    // 詳細画面イベントバインド
+    const btnBack = host.querySelector('#btn-detail-back');
+    if (btnBack) btnBack.addEventListener('click', closeMobileDetail);
+
+    host.querySelector('#btn-detail-star').addEventListener('click', async () => {
+      card.starred = !card.starred;
+      card.updatedAt = new Date().toISOString();
+      await window.MeishiDB.saveCard(card);
+      scheduleAutoSync();
+      await loadCards();
+    });
+
+    host.querySelector('#btn-detail-edit').addEventListener('click', () => openEditor(card));
+
+    host.querySelector('#btn-detail-delete').addEventListener('click', async () => {
+      if (!confirm(`「${card.name || 'この名刺'}」を削除しますか？`)) return;
+      await window.MeishiDB.softDeleteCard(card.id);
+      state.selectedCardId = null;
+      closeMobileDetail();
+      renderDesktopEmptyDetail();
+      showToast('名刺を削除しました');
+      scheduleAutoSync();
+      await loadCards();
+    });
+
+    const stage = host.querySelector('#detail-card-stage');
+    if (stage && currentImg) {
+      stage.addEventListener('click', () => openLightbox(frontImg, backImg, state.detailSide));
+    }
+
+    const btnFlip = host.querySelector('#btn-detail-flip');
+    if (btnFlip) {
+      btnFlip.addEventListener('click', () => {
+        state.detailSide = state.detailSide === 'front' ? 'back' : 'front';
+        renderDetail(card);
+      });
+    }
+
+    const btnReocr = host.querySelector('#btn-detail-reocr');
+    if (btnReocr) {
+      btnReocr.addEventListener('click', async () => {
+        await openEditor(card);
+        runEditorOCR();
+      });
+    }
+
+    const btnAddPhoto = host.querySelector('#btn-detail-add-photo');
+    if (btnAddPhoto) {
+      btnAddPhoto.addEventListener('click', () => {
+        window.MeishiCamera.open({
+          capturedAt: card.capturedAt,
+          onComplete: async (result) => {
+            await openEditor(card, { front: result.front, back: result.back });
+            if (window.MeishiDB.getSettings().geminiApiKey) {
+              runEditorOCR();
+            }
+          }
+        });
+      });
+    }
+
+    host.querySelector('#btn-detail-vcard').addEventListener('click', () => {
+      const vcf = window.MeishiDB.buildVCard(card);
+      const blob = new Blob([vcf], { type: 'text/vcard;charset=utf-8' });
+      downloadBlob(blob, `${card.name || 'meishi'}.vcf`);
+      showToast('連絡先ファイル(.vcf)を保存しました', 'success');
+    });
+
+    // メモ追加
+    host.querySelector('#btn-detail-add-memo').addEventListener('click', async () => {
+      const input = host.querySelector('#detail-new-memo');
+      const text = (input.value || '').trim();
+      if (!text) return;
+      const newMemo = {
+        id: 'memo_' + Date.now().toString(36),
+        text,
+        createdAt: new Date().toISOString()
+      };
+      card.memos = [newMemo, ...(card.memos || [])];
+      card.updatedAt = new Date().toISOString();
+      await window.MeishiDB.saveCard(card);
+      showToast('メモを追加しました', 'success');
+      scheduleAutoSync();
+      await loadCards();
+    });
+
+    // メモ削除
+    host.querySelectorAll('[data-del-memo]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const memoId = btn.dataset.delMemo;
+        card.memos = (card.memos || []).filter((m) => m.id !== memoId);
+        card.updatedAt = new Date().toISOString();
+        await window.MeishiDB.saveCard(card);
+        showToast('メモを削除しました');
+        scheduleAutoSync();
+        await loadCards();
+      });
+    });
+  }
+
+  function buildInfoRow(label, value, href = null, external = false) {
+    if (!value || !String(value).trim()) return '';
+    const content = href
+      ? `<a href="${escapeHtml(href)}" ${external ? 'target="_blank" rel="noopener"' : ''}>${escapeHtml(value)}</a>`
+      : escapeHtml(value);
+    return `
+      <div class="info-row">
+        <span class="info-label">${escapeHtml(label)}</span>
+        <span class="info-value">${content}</span>
+      </div>
+    `;
+  }
+
+  // ========== ライトボックス ==========
+  function openLightbox(front, back, side = 'front') {
+    state.lightbox = { front, back, side };
+    const modal = document.getElementById('modal-lightbox');
+    const flipBtn = document.getElementById('btn-lightbox-flip');
+    flipBtn.classList.toggle('hidden', !(front && back));
+    updateLightboxImage();
+    modal.classList.remove('hidden');
+  }
+
+  function updateLightboxImage() {
+    const img = document.getElementById('lightbox-img');
+    img.src = state.lightbox.side === 'back' ? state.lightbox.back : state.lightbox.front;
+  }
+
+  // ========== スキャン → OCR → 登録フロー ==========
+  function startScanFlow() {
+    window.MeishiCamera.open({
+      onComplete: async (result) => {
+        await openEditor(null, {
+          front: result.front,
+          back: result.back,
+          capturedAt: result.capturedAt
+        });
+        const settings = window.MeishiDB.getSettings();
+        if (settings.geminiApiKey) {
+          await runEditorOCR();
+        } else {
+          showToast('設定タブでGemini APIキーを登録すると自動OCRが有効になります（今は手入力で登録できます）');
+        }
+      }
+    });
+  }
+
+  // ========== エディタモーダル ==========
+  async function openEditor(card = null, overrideMedia = null) {
+    const isEdit = Boolean(card && card.id);
+    document.getElementById('editor-title').textContent = isEdit ? '名刺を編集' : '名刺を登録';
+
+    const frontImg =
+      overrideMedia && overrideMedia.front !== undefined
+        ? overrideMedia.front
+        : isEdit && card.hasFrontImage
+          ? await getCachedImage(card.id, 'front')
+          : null;
+    const backImg =
+      overrideMedia && overrideMedia.back !== undefined
+        ? overrideMedia.back
+        : isEdit && card.hasBackImage
+          ? await getCachedImage(card.id, 'back')
+          : null;
+
+    state.editor = {
+      cardId: isEdit ? card.id : null,
+      frontImage: frontImg,
+      backImage: backImg,
+      activeSide: 'front',
+      existingMemos: isEdit ? (card.memos || []).slice() : [],
+      existingStarred: isEdit ? Boolean(card.starred) : false,
+      existingCreatedAt: isEdit ? card.createdAt : null
+    };
+
+    const setVal = (id, v) => {
+      document.getElementById(id).value = v || '';
+    };
+
+    setVal('field-id', state.editor.cardId || '');
+    setVal('field-name', card ? card.name : '');
+    setVal('field-nameKana', card ? card.nameKana : '');
+    setVal('field-company', card ? card.company : '');
+    setVal('field-companyKana', card ? card.companyKana : '');
+    setVal('field-department', card ? card.department : '');
+    setVal('field-title', card ? card.title : '');
+    setVal('field-email', card ? card.email : '');
+    setVal('field-mobile', card ? card.mobile : '');
+    setVal('field-phone', card ? card.phone : '');
+    setVal('field-fax', card ? card.fax : '');
+    setVal('field-postalCode', card ? card.postalCode : '');
+    setVal('field-address', card ? card.address : '');
+    setVal('field-website', card ? card.website : '');
+    setVal('field-metAt', card ? card.metAt : '');
+    setVal('field-tags', card && card.tags ? card.tags.join(', ') : '');
+    setVal('field-initialMemo', '');
+
+    const capturedIso =
+      (overrideMedia && overrideMedia.capturedAt) ||
+      (card && card.capturedAt) ||
+      new Date().toISOString();
+    setVal('field-capturedAt', window.MeishiKana.toDateTimeLocalValue(capturedIso));
+
+    updateEditorImagePreview();
+    document.getElementById('modal-editor').classList.remove('hidden');
+  }
+
+  function closeEditor() {
+    document.getElementById('modal-editor').classList.add('hidden');
+  }
+
+  function updateEditorImagePreview() {
+    const imgEl = document.getElementById('editor-preview-img');
+    const noImgEl = document.getElementById('editor-no-img');
+    const removeBtn = document.getElementById('btn-editor-remove-img');
+    const ocrBtn = document.getElementById('btn-run-ocr');
+
+    document.querySelectorAll('.img-tab').forEach((t) => {
+      t.classList.toggle('active', t.dataset.side === state.editor.activeSide);
+    });
+
+    const current =
+      state.editor.activeSide === 'front' ? state.editor.frontImage : state.editor.backImage;
+
+    if (current) {
+      imgEl.src = current;
+      imgEl.classList.remove('hidden');
+      noImgEl.classList.add('hidden');
+      removeBtn.classList.remove('hidden');
+    } else {
+      imgEl.classList.add('hidden');
+      noImgEl.classList.remove('hidden');
+      removeBtn.classList.add('hidden');
+    }
+
+    ocrBtn.disabled = !(state.editor.frontImage || state.editor.backImage);
+  }
+
+  async function runEditorOCR() {
+    const { frontImage, backImage } = state.editor;
+    if (!frontImage && !backImage) {
+      showToast('先に名刺画像を撮影または選択してください', 'error');
+      return;
+    }
+
+    const overlay = document.getElementById('ocr-scanning-overlay');
+    const btn = document.getElementById('btn-run-ocr');
+    overlay.classList.remove('hidden');
+    btn.disabled = true;
+
+    try {
+      const settings = window.MeishiDB.getSettings();
+      const extracted = await window.MeishiOCR.extractCardInfo(frontImage, backImage, settings);
+
+      const fill = (id, val) => {
+        if (val) document.getElementById(id).value = val;
+      };
+
+      fill('field-name', extracted.name);
+      fill('field-nameKana', extracted.nameKana);
+      fill('field-company', extracted.company);
+      fill('field-companyKana', extracted.companyKana);
+      fill('field-department', extracted.department);
+      fill('field-title', extracted.title);
+      fill('field-email', extracted.email);
+      fill('field-mobile', extracted.mobile);
+      fill('field-phone', extracted.phone);
+      fill('field-fax', extracted.fax);
+      fill('field-postalCode', extracted.postalCode);
+      fill('field-address', extracted.address);
+      fill('field-website', extracted.website);
+
+      if (extracted.otherNotes && !document.getElementById('field-initialMemo').value.trim()) {
+        document.getElementById('field-initialMemo').value = extracted.otherNotes;
+      }
+
+      showToast('高性能OCRで名刺情報を自動入力しました！内容を確認して保存してください', 'success');
+    } catch (err) {
+      showToast(err.message || 'OCR読み取りに失敗しました', 'error');
+    } finally {
+      overlay.classList.add('hidden');
+      btn.disabled = false;
+    }
+  }
+
+  async function saveEditorForm() {
+    const getVal = (id) => document.getElementById(id).value.trim();
+    const name = getVal('field-name');
+    const company = getVal('field-company');
+
+    if (!name && !company) {
+      showToast('氏名または会社名を入力してください', 'error');
+      document.getElementById('field-name').focus();
+      return;
+    }
+
+    const tagsRaw = getVal('field-tags');
+    const tags = tagsRaw
+      ? Array.from(new Set(tagsRaw.split(/[,、\s　]+/).map((t) => t.replace(/^#/, '').trim()).filter(Boolean)))
+      : [];
+
+    const memos = state.editor.existingMemos.slice();
+    const initialMemo = getVal('field-initialMemo');
+    if (initialMemo) {
+      memos.unshift({
+        id: 'memo_' + Date.now().toString(36),
+        text: initialMemo,
+        createdAt: new Date().toISOString()
+      });
+    }
+
+    const capturedInput = getVal('field-capturedAt');
+    const capturedAt = capturedInput ? new Date(capturedInput).toISOString() : new Date().toISOString();
+
+    const now = new Date().toISOString();
+    const saved = await window.MeishiDB.saveCard(
+      {
+        id: state.editor.cardId || undefined,
+        name,
+        nameKana: window.MeishiKana.normalizeToHiragana(getVal('field-nameKana')),
+        company,
+        companyKana: window.MeishiKana.normalizeToHiragana(getVal('field-companyKana')),
+        department: getVal('field-department'),
+        title: getVal('field-title'),
+        email: getVal('field-email'),
+        mobile: getVal('field-mobile'),
+        phone: getVal('field-phone'),
+        fax: getVal('field-fax'),
+        postalCode: getVal('field-postalCode'),
+        address: getVal('field-address'),
+        website: getVal('field-website'),
+        metAt: getVal('field-metAt'),
+        tags,
+        memos,
+        starred: state.editor.existingStarred,
+        capturedAt,
+        createdAt: state.editor.existingCreatedAt || now,
+        updatedAt: now
+      },
+      {
+        front: state.editor.frontImage,
+        back: state.editor.backImage
+      }
+    );
+
+    // 画像キャッシュ更新
+    if (state.editor.frontImage) state.imageCache.set(`${saved.id}_front`, state.editor.frontImage);
+    else state.imageCache.delete(`${saved.id}_front`);
+    if (state.editor.backImage) state.imageCache.set(`${saved.id}_back`, state.editor.backImage);
+    else state.imageCache.delete(`${saved.id}_back`);
+
+    closeEditor();
+    state.selectedCardId = saved.id;
+    showToast('名刺を保存しました', 'success');
+    await loadCards();
+    scheduleAutoSync();
+  }
+
+  // ========== Google Drive 同期 ==========
+  function updateDriveUI() {
+    const settings = window.MeishiDB.getSettings();
+    const connected = window.MeishiDrive.isConnected();
+
+    const dot = document.getElementById('sync-dot');
+    const label = document.getElementById('sync-label');
+    const statusText = document.getElementById('drive-status-text');
+    const connectedBox = document.getElementById('drive-connected-controls');
+    const userEmailEl = document.getElementById('drive-user-email');
+    const lastSyncEl = document.getElementById('drive-last-sync');
+
+    dot.classList.remove('online', 'offline', 'pending', 'error');
+    if (connected) {
+      dot.classList.add('online');
+      label.textContent = 'Drive同期';
+      statusText.textContent = 'Google Driveと連携済み（MeishiHub_Data）';
+      connectedBox.classList.remove('hidden');
+      userEmailEl.textContent = settings.driveUserEmail ? `👤 ${settings.driveUserEmail}` : '👤 Google連携中';
+    } else {
+      dot.classList.add('offline');
+      label.textContent = settings.googleClientId ? '再連携' : '未連携';
+      statusText.textContent = settings.googleClientId
+        ? '未ログイン（ボタンを押してGoogle Driveに接続）'
+        : '未連携（現在は端末内に保存中）';
+      connectedBox.classList.add('hidden');
+    }
+
+    lastSyncEl.textContent = settings.lastSyncAt
+      ? `最終同期: ${window.MeishiKana.formatDateTime(settings.lastSyncAt)}`
+      : '最終同期: なし';
+  }
+
+  async function runDriveSync(silent = false) {
+    if (!window.MeishiDrive.isConnected()) {
+      const settings = window.MeishiDB.getSettings();
+      if (!settings.googleClientId) {
+        if (!silent) {
+          switchView('settings');
+          showToast('設定画面でGoogle OAuthクライアントIDを登録してください');
+        }
+        return;
+      }
+      if (!silent) {
+        await handleDriveConnect();
+      }
+      return;
+    }
+
+    const chip = document.getElementById('btn-sync-header');
+    chip.classList.add('syncing');
+    try {
+      const res = await window.MeishiDrive.syncAll();
+      if (!res.skipped) {
+        state.imageCache.clear();
+        await loadCards();
+        updateDriveUI();
+        if (!silent) {
+          showToast(
+            `Google Drive同期完了（名刺 ${res.totalCards}枚 / 画像UP ${res.uploadedImages}・DL ${res.downloadedImages}）`,
+            'success'
+          );
+        }
+      }
+    } catch (err) {
+      document.getElementById('sync-dot').classList.add('error');
+      if (!silent) showToast(err.message || 'Google Drive同期に失敗しました', 'error');
+    } finally {
+      chip.classList.remove('syncing');
+    }
+  }
+
+  function scheduleAutoSync() {
+    const settings = window.MeishiDB.getSettings();
+    if (!settings.autoSyncDrive || !window.MeishiDrive.isConnected()) return;
+    if (state.autoSyncTimer) clearTimeout(state.autoSyncTimer);
+    state.autoSyncTimer = setTimeout(() => {
+      runDriveSync(true);
+    }, 1200);
+  }
+
+  async function handleDriveConnect() {
+    const input = document.getElementById('input-google-client-id');
+    const clientId = (input.value || window.MeishiDB.getSettings().googleClientId || '').trim();
+    if (!clientId) {
+      showToast('Google OAuthクライアントIDを入力してください', 'error');
+      return;
+    }
+    window.MeishiDB.saveSettings({ googleClientId: clientId });
+
+    try {
+      await window.MeishiDrive.connect(clientId, 'consent');
+      updateDriveUI();
+      showToast('Google Driveに接続しました！データを同期します...', 'success');
+      await runDriveSync(false);
+    } catch (err) {
+      showToast(err.message || 'Google連携に失敗しました', 'error');
+    }
+  }
+
+  // ========== 設定画面 ==========
+  function renderSecuritySettingsUI() {
+    if (!window.MeishiSecurity) return;
+    const sec = window.MeishiSecurity.getConfig();
+    const statusText = document.getElementById('security-status-text');
+    const setupBox = document.getElementById('security-setup-box');
+    const activeBox = document.getElementById('security-active-box');
+    const bioBtn = document.getElementById('btn-toggle-biometric');
+    const bioStatus = document.getElementById('biometric-status-text');
+
+    if (sec.lockEnabled) {
+      statusText.textContent = sec.biometricEnabled
+        ? '🔒 パスコード＋生体認証ロック有効（保護中）'
+        : '🔒 パスコードロック有効（保護中）';
+      setupBox.classList.add('hidden');
+      activeBox.classList.remove('hidden');
+    } else {
+      statusText.textContent = 'アプリロック未設定（パスコード設定を推奨）';
+      setupBox.classList.remove('hidden');
+      activeBox.classList.add('hidden');
+    }
+
+    document.getElementById('select-autolock').value = sec.autoLockMode || 'immediate';
+    document.getElementById('toggle-privacy-shield').checked = sec.privacyShield !== false;
+
+    if (sec.biometricEnabled) {
+      bioBtn.textContent = '無効にする';
+      bioStatus.textContent = 'Face ID / 指紋認証が有効です';
+    } else {
+      bioBtn.textContent = '有効にする';
+      bioStatus.textContent = '対応スマホでパスコード入力を省略して解除できます';
+    }
+
+    const encToggle = document.getElementById('toggle-drive-encrypt');
+    const encFields = document.getElementById('drive-encrypt-fields');
+    encToggle.checked = Boolean(sec.driveEncryptEnabled);
+    encFields.classList.toggle('hidden', !sec.driveEncryptEnabled);
+    document.getElementById('input-encrypt-passphrase').value = sec.driveEncryptPassphrase || '';
+    window.MeishiSecurity.updateHeaderLockButton();
+  }
+
+  function renderSettingsView() {
+    const s = window.MeishiDB.getSettings();
+    document.getElementById('input-google-client-id').value = s.googleClientId || '';
+    document.getElementById('input-gemini-key').value = s.geminiApiKey || '';
+    document.getElementById('select-gemini-model').value = s.geminiModel || 'gemini-2.5-flash';
+    document.getElementById('toggle-auto-sync').checked = s.autoSyncDrive !== false;
+    renderSecuritySettingsUI();
+    updateDriveUI();
+    updateStorageStats();
+  }
+
+  function updateStorageStats() {
+    const el = document.getElementById('storage-stats-text');
+    if (!el) return;
+    const imgCount = state.cards.filter((c) => c.hasFrontImage || c.hasBackImage).length;
+    el.textContent = `登録名刺: ${state.cards.length}枚（うち画像付き ${imgCount}枚）`;
+  }
+
+  async function handleSeedSamples() {
+    const count = await window.MeishiSample.seedSampleCards();
+    showToast(`サンプル名刺を${count}枚追加しました`, 'success');
+    await loadCards();
+    if (state.view === 'settings') switchView('cards');
+    scheduleAutoSync();
+  }
+
+  // ========== 初期化 & イベント登録 ==========
+  function bindEvents() {
+    // ボトムナビゲーション
+    document.querySelectorAll('.nav-item').forEach((btn) => {
+      btn.addEventListener('click', () => switchView(btn.dataset.view));
+    });
+
+    // ヘッダーアクション
+    document.getElementById('btn-scan-fab').addEventListener('click', startScanFlow);
+    document.getElementById('btn-manual-add').addEventListener('click', () => openEditor(null));
+    document.getElementById('btn-sync-header').addEventListener('click', () => runDriveSync(false));
+
+    // 検索入力
+    const searchInput = document.getElementById('search-input');
+    const searchClear = document.getElementById('btn-search-clear');
+    searchInput.addEventListener('input', () => {
+      state.searchQuery = searchInput.value;
+      searchClear.classList.toggle('hidden', !state.searchQuery);
+      renderCurrentView();
+    });
+    searchClear.addEventListener('click', () => {
+      searchInput.value = '';
+      state.searchQuery = '';
+      searchClear.classList.add('hidden');
+      renderCurrentView();
+    });
+
+    // 並び替えピル（名前順あ〜 / 会社名順あ〜 / 取込日時順）
+    document.querySelectorAll('.sort-pill').forEach((pill) => {
+      pill.addEventListener('click', () => {
+        const nextSort = pill.dataset.sort;
+        state.sortBy = nextSort;
+        // 取り込み日時順はデフォルト降順（新しい順）、五十音は昇順（あ〜）
+        state.sortDir = nextSort === 'capturedAt' ? 'desc' : 'asc';
+        document.querySelectorAll('.sort-pill').forEach((p) => {
+          const active = p.dataset.sort === nextSort;
+          p.classList.toggle('active', active);
+          p.setAttribute('aria-selected', String(active));
+        });
+        document.getElementById('btn-sort-dir').classList.toggle('desc', state.sortDir === 'desc');
+        renderCardsView();
+      });
+    });
+
+    document.getElementById('btn-sort-dir').addEventListener('click', () => {
+      state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
+      document.getElementById('btn-sort-dir').classList.toggle('desc', state.sortDir === 'desc');
+      renderCardsView();
+    });
+
+    // お気に入りサブタブ
+    document.querySelectorAll('.sub-tab').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        state.favMode = tab.dataset.favmode;
+        document.querySelectorAll('.sub-tab').forEach((t) => t.classList.toggle('active', t === tab));
+        renderFavoritesView();
+      });
+    });
+
+    // エディタモーダル
+    document.getElementById('btn-editor-cancel').addEventListener('click', closeEditor);
+    document.getElementById('btn-editor-save').addEventListener('click', saveEditorForm);
+    document.getElementById('btn-run-ocr').addEventListener('click', runEditorOCR);
+
+    document.querySelectorAll('.img-tab').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        state.editor.activeSide = tab.dataset.side;
+        updateEditorImagePreview();
+      });
+    });
+
+    document.getElementById('btn-editor-retake').addEventListener('click', () => {
+      window.MeishiCamera.open({
+        initialFront: state.editor.frontImage,
+        initialBack: state.editor.backImage,
+        startSide: state.editor.activeSide,
+        onComplete: (res) => {
+          state.editor.frontImage = res.front;
+          state.editor.backImage = res.back;
+          updateEditorImagePreview();
+        }
+      });
+    });
+
+    const editorImgInput = document.getElementById('input-editor-img');
+    document.getElementById('btn-editor-upload').addEventListener('click', () => {
+      editorImgInput.value = '';
+      editorImgInput.click();
+    });
+    editorImgInput.addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const opt = await window.MeishiCamera.optimizeImageFile(file);
+      if (state.editor.activeSide === 'front') state.editor.frontImage = opt;
+      else state.editor.backImage = opt;
+      updateEditorImagePreview();
+    });
+
+    document.getElementById('btn-editor-remove-img').addEventListener('click', () => {
+      if (state.editor.activeSide === 'front') state.editor.frontImage = null;
+      else state.editor.backImage = null;
+      updateEditorImagePreview();
+    });
+
+    // ライトボックス
+    document.getElementById('btn-lightbox-close').addEventListener('click', () => {
+      document.getElementById('modal-lightbox').classList.add('hidden');
+    });
+    document.getElementById('modal-lightbox').addEventListener('click', (e) => {
+      if (e.target.id === 'modal-lightbox' || e.target.classList.contains('lightbox-stage')) {
+        document.getElementById('modal-lightbox').classList.add('hidden');
+      }
+    });
+    document.getElementById('btn-lightbox-flip').addEventListener('click', () => {
+      state.lightbox.side = state.lightbox.side === 'front' ? 'back' : 'front';
+      updateLightboxImage();
+    });
+
+    // 設定画面：セキュリティ・プライバシー
+    document.getElementById('btn-enable-pin').addEventListener('click', () => {
+      window.MeishiSecurity.startSetupPin(renderSecuritySettingsUI);
+    });
+    document.getElementById('btn-change-pin').addEventListener('click', () => {
+      window.MeishiSecurity.startChangePin(renderSecuritySettingsUI);
+    });
+    document.getElementById('btn-disable-pin').addEventListener('click', () => {
+      window.MeishiSecurity.startDisablePin(renderSecuritySettingsUI);
+    });
+    document.getElementById('select-autolock').addEventListener('change', (e) => {
+      window.MeishiSecurity.saveConfig({ autoLockMode: e.target.value });
+      showToast('自動ロック設定を更新しました', 'success');
+    });
+    document.getElementById('toggle-privacy-shield').addEventListener('change', (e) => {
+      window.MeishiSecurity.saveConfig({ privacyShield: e.target.checked });
+    });
+    document.getElementById('btn-toggle-biometric').addEventListener('click', async () => {
+      const sec = window.MeishiSecurity.getConfig();
+      if (sec.biometricEnabled) {
+        window.MeishiSecurity.saveConfig({ biometricEnabled: false, biometricCredId: '' });
+        renderSecuritySettingsUI();
+        showToast('生体認証を無効にしました');
+        return;
+      }
+      try {
+        await window.MeishiSecurity.registerBiometric();
+        renderSecuritySettingsUI();
+        showToast('生体認証（Face ID / 指紋認証）を有効にしました', 'success');
+      } catch (err) {
+        showToast(err.message || '生体認証の登録に失敗しました', 'error');
+      }
+    });
+
+    document.getElementById('toggle-drive-encrypt').addEventListener('change', (e) => {
+      const enabled = e.target.checked;
+      document.getElementById('drive-encrypt-fields').classList.toggle('hidden', !enabled);
+      if (!enabled) {
+        window.MeishiSecurity.saveConfig({ driveEncryptEnabled: false });
+        showToast('Google Drive暗号化をOFFにしました');
+      } else {
+        window.MeishiSecurity.saveConfig({ driveEncryptEnabled: true });
+      }
+    });
+    document.getElementById('btn-toggle-enc-vis').addEventListener('click', () => {
+      const inp = document.getElementById('input-encrypt-passphrase');
+      const btn = document.getElementById('btn-toggle-enc-vis');
+      const isPw = inp.type === 'password';
+      inp.type = isPw ? 'text' : 'password';
+      btn.textContent = isPw ? '隠す' : '表示';
+    });
+    document.getElementById('btn-save-encrypt-config').addEventListener('click', () => {
+      const pass = document.getElementById('input-encrypt-passphrase').value.trim();
+      if (!pass || pass.length < 6) {
+        showToast('暗号化パスフレーズは6文字以上で設定してください', 'error');
+        return;
+      }
+      if (!window.MeishiSecurity.hasWebCrypto()) {
+        showToast('暗号化を利用するにはHTTPSまたはlocalhostで開いてください', 'error');
+        return;
+      }
+      window.MeishiSecurity.saveConfig({
+        driveEncryptEnabled: true,
+        driveEncryptPassphrase: pass
+      });
+      showToast('Google DriveのAES-256暗号化を保存しました（次回同期から適用）', 'success');
+    });
+
+    // 設定画面：Google Drive
+    document.getElementById('btn-save-drive-config').addEventListener('click', () => {
+      const id = document.getElementById('input-google-client-id').value.trim();
+      window.MeishiDB.saveSettings({ googleClientId: id });
+      updateDriveUI();
+      showToast('クライアントIDを保存しました', 'success');
+    });
+    document.getElementById('btn-drive-connect').addEventListener('click', handleDriveConnect);
+    document.getElementById('btn-drive-sync-now').addEventListener('click', () => runDriveSync(false));
+    document.getElementById('btn-drive-disconnect').addEventListener('click', () => {
+      window.MeishiDrive.disconnect();
+      updateDriveUI();
+      showToast('Google Driveとの連携を解除しました');
+    });
+    document.getElementById('toggle-auto-sync').addEventListener('change', (e) => {
+      window.MeishiDB.saveSettings({ autoSyncDrive: e.target.checked });
+    });
+
+    // 設定画面：OCR
+    document.getElementById('btn-toggle-key-vis').addEventListener('click', () => {
+      const inp = document.getElementById('input-gemini-key');
+      const btn = document.getElementById('btn-toggle-key-vis');
+      const isPw = inp.type === 'password';
+      inp.type = isPw ? 'text' : 'password';
+      btn.textContent = isPw ? '隠す' : '表示';
+    });
+
+    document.getElementById('btn-save-ocr-config').addEventListener('click', () => {
+      window.MeishiDB.saveSettings({
+        geminiApiKey: document.getElementById('input-gemini-key').value.trim(),
+        geminiModel: document.getElementById('select-gemini-model').value
+      });
+      showToast('高性能OCR設定を保存しました', 'success');
+    });
+
+    document.getElementById('btn-test-ocr-config').addEventListener('click', async () => {
+      const key = document.getElementById('input-gemini-key').value.trim();
+      const model = document.getElementById('select-gemini-model').value;
+      const btn = document.getElementById('btn-test-ocr-config');
+      btn.disabled = true;
+      btn.textContent = 'テスト中...';
+      try {
+        await window.MeishiOCR.testConnection(key, model);
+        window.MeishiDB.saveSettings({ geminiApiKey: key, geminiModel: model });
+        showToast('Gemini API 接続成功！高性能OCRが利用できます', 'success');
+      } catch (err) {
+        showToast(`接続エラー: ${err.message}`, 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '接続テスト';
+      }
+    });
+
+    // 設定画面：バックアップ・CSV・サンプル・初期化
+    document.getElementById('btn-export-json').addEventListener('click', async () => {
+      const json = await window.MeishiDB.exportFullBackupJson();
+      const blob = new Blob([json], { type: 'application/json' });
+      const dateStr = new Date().toISOString().slice(0, 10);
+      downloadBlob(blob, `meishihub_backup_${dateStr}.json`);
+      showToast('画像込みJSONバックアップを保存しました', 'success');
+    });
+
+    const importFileInput = document.getElementById('file-import-json');
+    document.getElementById('btn-import-json').addEventListener('click', () => {
+      importFileInput.value = '';
+      importFileInput.click();
+    });
+    importFileInput.addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const count = await window.MeishiDB.importFullBackupJson(text);
+        state.imageCache.clear();
+        await loadCards();
+        showToast(`${count}枚の名刺データを復元しました`, 'success');
+      } catch (err) {
+        showToast(err.message || '復元に失敗しました', 'error');
+      }
+    });
+
+    document.getElementById('btn-export-csv').addEventListener('click', () => {
+      const csv = window.MeishiDB.buildCsv(state.cards);
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const dateStr = new Date().toISOString().slice(0, 10);
+      downloadBlob(blob, `meishihub_${dateStr}.csv`);
+      showToast('CSVファイルを出力しました', 'success');
+    });
+
+    document.getElementById('btn-load-sample').addEventListener('click', handleSeedSamples);
+
+    document.getElementById('btn-clear-all').addEventListener('click', async () => {
+      if (!confirm('この端末に保存されている全ての名刺データと画像を削除します。よろしいですか？')) return;
+      await window.MeishiDB.clearAllData();
+      state.imageCache.clear();
+      state.selectedCardId = null;
+      renderDesktopEmptyDetail();
+      await loadCards();
+      showToast('ローカルデータを初期化しました');
+    });
+
+    // PWA インストールプロンプト
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      state.deferredInstallPrompt = e;
+      document.getElementById('btn-install-pwa').classList.remove('hidden');
+    });
+
+    document.getElementById('btn-install-pwa').addEventListener('click', async () => {
+      if (!state.deferredInstallPrompt) return;
+      state.deferredInstallPrompt.prompt();
+      await state.deferredInstallPrompt.userChoice;
+      state.deferredInstallPrompt = null;
+      document.getElementById('btn-install-pwa').classList.add('hidden');
+    });
+
+    // ウィンドウリサイズ対応（モバイル↔デスクトップ2ペイン）
+    window.addEventListener('resize', () => {
+      if (state.selectedCardId && isDesktopLayout()) {
+        const card = state.cards.find((c) => c.id === state.selectedCardId);
+        if (card) {
+          closeMobileDetail();
+          renderDetail(card);
+        }
+      }
+    });
+  }
+
+  function registerServiceWorker() {
+    if (
+      'serviceWorker' in navigator &&
+      (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')
+    ) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+  }
+
+  async function boot() {
+    window.MeishiSecurity.init();
+    window.MeishiCamera.init();
+    bindEvents();
+    registerServiceWorker();
+    updateDriveUI();
+    await loadCards();
+  }
+
+  document.addEventListener('DOMContentLoaded', boot);
+})();
