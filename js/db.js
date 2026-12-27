@@ -4,10 +4,11 @@
  */
 window.MeishiDB = (function () {
   const DB_NAME = 'MeishiHubDB';
-  const DB_VERSION = 1;
+  const DB_VERSION = 2;
   const SETTINGS_KEY = 'meishihub_settings_v1';
 
   let dbPromise = null;
+  let memorySettings = null;
 
   function openDB() {
     if (dbPromise) return dbPromise;
@@ -22,6 +23,9 @@ window.MeishiDB = (function () {
         }
         if (!db.objectStoreNames.contains('images')) {
           db.createObjectStore('images', { keyPath: 'key' });
+        }
+        if (!db.objectStoreNames.contains('settings')) {
+          db.createObjectStore('settings', { keyPath: 'key' });
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -213,28 +217,86 @@ window.MeishiDB = (function () {
     return `${str.length}_${(h >>> 0).toString(16)}`;
   }
 
-  // ========== 設定管理（localStorage） ==========
-  function getSettings() {
-    const defaults = {
+  // ========== 設定管理（メモリ＋localStorage＋IndexedDB 3層永続化） ==========
+  function getDefaultSettings() {
+    return {
       geminiApiKey: '',
       geminiModel: 'gemini-2.5-flash',
       googleClientId: '',
       autoSyncDrive: true,
       lastSyncAt: null,
       driveUserEmail: '',
-      cameraMode: 'native' // 'native'（標準カメラ直接起動・推奨）| 'inapp'（アプリ内カメラ）
+      cameraMode: 'native', // 'native'（標準カメラ直接起動・推奨）| 'inapp'（アプリ内カメラ）
+      ocrSavedAt: null
     };
+  }
+
+  function getSettings() {
+    const defaults = getDefaultSettings();
+    let stored = null;
     try {
       const raw = localStorage.getItem(SETTINGS_KEY);
-      return raw ? Object.assign(defaults, JSON.parse(raw)) : defaults;
+      if (raw) stored = JSON.parse(raw);
+    } catch (_) {}
+    return Object.assign(defaults, stored || {}, memorySettings || {});
+  }
+
+  async function persistSettingsToIDB(settingsObj) {
+    try {
+      const db = await openDB();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction('settings', 'readwrite');
+        tx.objectStore('settings').put({ key: SETTINGS_KEY, value: settingsObj, updatedAt: new Date().toISOString() });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      return true;
     } catch (_) {
-      return defaults;
+      return false;
     }
+  }
+
+  async function hydrateSettingsFromDB() {
+    try {
+      const db = await openDB();
+      const record = await new Promise((resolve, reject) => {
+        const tx = db.transaction('settings', 'readonly');
+        const req = tx.objectStore('settings').get(SETTINGS_KEY);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error);
+      });
+      if (record && record.value) {
+        let localRaw = null;
+        try {
+          localRaw = localStorage.getItem(SETTINGS_KEY);
+        } catch (_) {}
+        const localObj = localRaw ? JSON.parse(localRaw) : {};
+        // localStorage にキーが消えていて IDB にある場合は自動復元
+        const merged = Object.assign(getDefaultSettings(), record.value, localObj);
+        if (!merged.geminiApiKey && record.value.geminiApiKey) {
+          merged.geminiApiKey = record.value.geminiApiKey;
+        }
+        if (!merged.googleClientId && record.value.googleClientId) {
+          merged.googleClientId = record.value.googleClientId;
+        }
+        memorySettings = merged;
+        try {
+          localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
+        } catch (_) {}
+        return merged;
+      }
+    } catch (_) {}
+    return getSettings();
   }
 
   function saveSettings(partial) {
     const merged = Object.assign(getSettings(), partial);
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
+    memorySettings = merged;
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
+    } catch (_) {}
+    // 非同期でIndexedDBにも二重保存
+    persistSettingsToIDB(merged);
     return merged;
   }
 
@@ -341,6 +403,7 @@ window.MeishiDB = (function () {
     clearAllData,
     getSettings,
     saveSettings,
+    hydrateSettingsFromDB,
     exportFullBackupJson,
     importFullBackupJson,
     buildCsv,

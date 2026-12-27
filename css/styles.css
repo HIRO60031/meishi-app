@@ -2319,3 +2319,27 @@ button {
   border-color: #FB923C;
   border-style: dashed;
 }
+
+/* ========== OCR設定 保存ステータスバッジ ========== */
+.ocr-saved-status {
+  font-size: 12px;
+  font-weight: 700;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-sub);
+  word-break: break-all;
+}
+
+.ocr-saved-status.saved {
+  background: #ECFDF5;
+  border-color: #A7F3D0;
+  color: #065F46;
+}
+
+.ocr-saved-status.unset {
+  background: #FFFBEB;
+  border-color: #FDE68A;
+  color: #92400E;
+}

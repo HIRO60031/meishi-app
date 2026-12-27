@@ -1169,13 +1169,41 @@
     window.MeishiSecurity.updateHeaderLockButton();
   }
 
+  function maskApiKey(key) {
+    const k = String(key || '').trim();
+    if (!k) return '';
+    if (k.length <= 10) return '****';
+    return `${k.slice(0, 6)}...${k.slice(-4)}`;
+  }
+
+  function updateOcrStatusUI() {
+    const el = document.getElementById('ocr-saved-status');
+    if (!el) return;
+    const s = window.MeishiDB.getSettings();
+    const camLabel = (s.cameraMode || 'native') === 'native' ? '標準カメラ' : 'アプリ内カメラ';
+    if (s.geminiApiKey) {
+      const timeText = s.ocrSavedAt ? ` / ${window.MeishiKana.formatDateTime(s.ocrSavedAt)} 保存` : '';
+      el.className = 'ocr-saved-status saved';
+      el.textContent = `✅ 保存済み（APIキー: ${maskApiKey(s.geminiApiKey)} / モデル: ${s.geminiModel} / ${camLabel}${timeText}）`;
+    } else {
+      el.className = 'ocr-saved-status unset';
+      el.textContent = `⚠️ Gemini APIキー未設定（モデル: ${s.geminiModel} / ${camLabel}）`;
+    }
+  }
+
   function renderSettingsView() {
     const s = window.MeishiDB.getSettings();
-    document.getElementById('input-google-client-id').value = s.googleClientId || '';
-    document.getElementById('input-gemini-key').value = s.geminiApiKey || '';
-    document.getElementById('select-gemini-model').value = s.geminiModel || 'gemini-2.5-flash';
-    document.getElementById('select-camera-mode').value = s.cameraMode || 'native';
-    document.getElementById('toggle-auto-sync').checked = s.autoSyncDrive !== false;
+    const setVal = (id, v) => {
+      const el = document.getElementById(id);
+      if (el) el.value = v;
+    };
+    setVal('input-google-client-id', s.googleClientId || '');
+    setVal('input-gemini-key', s.geminiApiKey || '');
+    setVal('select-gemini-model', s.geminiModel || 'gemini-2.5-flash');
+    setVal('select-camera-mode', s.cameraMode || 'native');
+    const autoSyncEl = document.getElementById('toggle-auto-sync');
+    if (autoSyncEl) autoSyncEl.checked = s.autoSyncDrive !== false;
+    updateOcrStatusUI();
     renderSecuritySettingsUI();
     updateDriveUI();
     updateStorageStats();
@@ -1194,6 +1222,56 @@
     await loadCards();
     if (state.view === 'settings') switchView('cards');
     scheduleAutoSync();
+  }
+
+  // null安全なイベント登録ヘルパー（万が一DOM不整合があっても後続ボタン登録を止めない）
+  function bindById(id, eventName, handler) {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener(eventName, handler);
+  }
+
+  function saveOcrSettingsFromUI(showButtonFeedback = true) {
+    const keyEl = document.getElementById('input-gemini-key');
+    const modelEl = document.getElementById('select-gemini-model');
+    const camEl = document.getElementById('select-camera-mode');
+
+    const key = keyEl ? keyEl.value.trim() : '';
+    const model = modelEl ? modelEl.value : 'gemini-2.5-flash';
+    const cameraMode = camEl ? camEl.value : 'native';
+    const savedAt = new Date().toISOString();
+
+    window.MeishiDB.saveSettings({
+      geminiApiKey: key,
+      geminiModel: model,
+      cameraMode,
+      ocrSavedAt: savedAt
+    });
+
+    // 読み戻し検証
+    const verified = window.MeishiDB.getSettings();
+    const ok = verified.geminiApiKey === key && verified.geminiModel === model && verified.cameraMode === cameraMode;
+    updateOcrStatusUI();
+
+    if (showButtonFeedback) {
+      const btn = document.getElementById('btn-save-ocr-config');
+      if (btn && ok) {
+        const orig = btn.dataset.origLabel || btn.textContent;
+        btn.dataset.origLabel = orig;
+        btn.textContent = '✓ 保存しました';
+        clearTimeout(btn._feedbackTimer);
+        btn._feedbackTimer = setTimeout(() => {
+          btn.textContent = orig;
+        }, 1800);
+      }
+      if (!ok) {
+        showToast('設定の保存検証に失敗しました。ブラウザのストレージ設定をご確認ください', 'error');
+      } else if (!key) {
+        showToast('モデル・カメラ設定を保存しました（APIキーは未入力です）');
+      } else {
+        showToast('高性能OCR・カメラ設定を保存しました', 'success');
+      }
+    }
+    return ok;
   }
 
   // ========== 初期化 & イベント登録 ==========
@@ -1314,24 +1392,24 @@
       updateLightboxImage();
     });
 
-    // 設定画面：セキュリティ・プライバシー
-    document.getElementById('btn-enable-pin').addEventListener('click', () => {
+    // 設定画面：セキュリティ・プライバシー（null安全バインド）
+    bindById('btn-enable-pin', 'click', () => {
       window.MeishiSecurity.startSetupPin(renderSecuritySettingsUI);
     });
-    document.getElementById('btn-change-pin').addEventListener('click', () => {
+    bindById('btn-change-pin', 'click', () => {
       window.MeishiSecurity.startChangePin(renderSecuritySettingsUI);
     });
-    document.getElementById('btn-disable-pin').addEventListener('click', () => {
+    bindById('btn-disable-pin', 'click', () => {
       window.MeishiSecurity.startDisablePin(renderSecuritySettingsUI);
     });
-    document.getElementById('select-autolock').addEventListener('change', (e) => {
+    bindById('select-autolock', 'change', (e) => {
       window.MeishiSecurity.saveConfig({ autoLockMode: e.target.value });
       showToast('自動ロック設定を更新しました', 'success');
     });
-    document.getElementById('toggle-privacy-shield').addEventListener('change', (e) => {
+    bindById('toggle-privacy-shield', 'change', (e) => {
       window.MeishiSecurity.saveConfig({ privacyShield: e.target.checked });
     });
-    document.getElementById('btn-toggle-biometric').addEventListener('click', async () => {
+    bindById('btn-toggle-biometric', 'click', async () => {
       const sec = window.MeishiSecurity.getConfig();
       if (sec.biometricEnabled) {
         window.MeishiSecurity.saveConfig({ biometricEnabled: false, biometricCredId: '' });
@@ -1348,9 +1426,10 @@
       }
     });
 
-    document.getElementById('toggle-drive-encrypt').addEventListener('change', (e) => {
+    bindById('toggle-drive-encrypt', 'change', (e) => {
       const enabled = e.target.checked;
-      document.getElementById('drive-encrypt-fields').classList.toggle('hidden', !enabled);
+      const fields = document.getElementById('drive-encrypt-fields');
+      if (fields) fields.classList.toggle('hidden', !enabled);
       if (!enabled) {
         window.MeishiSecurity.saveConfig({ driveEncryptEnabled: false });
         showToast('Google Drive暗号化をOFFにしました');
@@ -1358,14 +1437,15 @@
         window.MeishiSecurity.saveConfig({ driveEncryptEnabled: true });
       }
     });
-    document.getElementById('btn-toggle-enc-vis').addEventListener('click', () => {
+    bindById('btn-toggle-enc-vis', 'click', () => {
       const inp = document.getElementById('input-encrypt-passphrase');
       const btn = document.getElementById('btn-toggle-enc-vis');
+      if (!inp || !btn) return;
       const isPw = inp.type === 'password';
       inp.type = isPw ? 'text' : 'password';
       btn.textContent = isPw ? '隠す' : '表示';
     });
-    document.getElementById('btn-save-encrypt-config').addEventListener('click', () => {
+    bindById('btn-save-encrypt-config', 'click', () => {
       const pass = document.getElementById('input-encrypt-passphrase').value.trim();
       if (!pass || pass.length < 6) {
         showToast('暗号化パスフレーズは6文字以上で設定してください', 'error');
@@ -1383,34 +1463,40 @@
     });
 
     // 設定画面：Google Drive
-    document.getElementById('btn-save-drive-config').addEventListener('click', () => {
+    bindById('btn-save-drive-config', 'click', () => {
       const id = document.getElementById('input-google-client-id').value.trim();
       window.MeishiDB.saveSettings({ googleClientId: id });
       updateDriveUI();
       showToast('クライアントIDを保存しました', 'success');
     });
-    document.getElementById('btn-drive-connect').addEventListener('click', handleDriveConnect);
-    document.getElementById('btn-drive-sync-now').addEventListener('click', () => runDriveSync(false));
-    document.getElementById('btn-drive-disconnect').addEventListener('click', () => {
+    bindById('btn-drive-connect', 'click', handleDriveConnect);
+    bindById('btn-drive-sync-now', 'click', () => runDriveSync(false));
+    bindById('btn-drive-disconnect', 'click', () => {
       window.MeishiDrive.disconnect();
       updateDriveUI();
       showToast('Google Driveとの連携を解除しました');
     });
-    document.getElementById('toggle-auto-sync').addEventListener('change', (e) => {
+    bindById('toggle-auto-sync', 'change', (e) => {
       window.MeishiDB.saveSettings({ autoSyncDrive: e.target.checked });
     });
 
-    // 設定画面：OCR
-    document.getElementById('btn-toggle-key-vis').addEventListener('click', () => {
+    // 設定画面：OCR & カメラ方式
+    bindById('btn-toggle-key-vis', 'click', () => {
       const inp = document.getElementById('input-gemini-key');
       const btn = document.getElementById('btn-toggle-key-vis');
+      if (!inp || !btn) return;
       const isPw = inp.type === 'password';
       inp.type = isPw ? 'text' : 'password';
       btn.textContent = isPw ? '隠す' : '表示';
     });
 
-    document.getElementById('select-camera-mode').addEventListener('change', (e) => {
-      window.MeishiDB.saveSettings({ cameraMode: e.target.value });
+    bindById('select-gemini-model', 'change', () => {
+      saveOcrSettingsFromUI(false);
+      showToast('使用モデルを保存しました', 'success');
+    });
+
+    bindById('select-camera-mode', 'change', (e) => {
+      saveOcrSettingsFromUI(false);
       showToast(
         e.target.value === 'native'
           ? '標準カメラ直接起動に設定しました（自動マクロ対応）'
@@ -1419,16 +1505,11 @@
       );
     });
 
-    document.getElementById('btn-save-ocr-config').addEventListener('click', () => {
-      window.MeishiDB.saveSettings({
-        geminiApiKey: document.getElementById('input-gemini-key').value.trim(),
-        geminiModel: document.getElementById('select-gemini-model').value,
-        cameraMode: document.getElementById('select-camera-mode').value
-      });
-      showToast('高性能OCR・カメラ設定を保存しました', 'success');
+    bindById('btn-save-ocr-config', 'click', () => {
+      saveOcrSettingsFromUI(true);
     });
 
-    document.getElementById('btn-test-ocr-config').addEventListener('click', async () => {
+    bindById('btn-test-ocr-config', 'click', async () => {
       const key = document.getElementById('input-gemini-key').value.trim();
       const model = document.getElementById('select-gemini-model').value;
       const btn = document.getElementById('btn-test-ocr-config');
@@ -1436,8 +1517,8 @@
       btn.textContent = 'テスト中...';
       try {
         await window.MeishiOCR.testConnection(key, model);
-        window.MeishiDB.saveSettings({ geminiApiKey: key, geminiModel: model });
-        showToast('Gemini API 接続成功！高性能OCRが利用できます', 'success');
+        saveOcrSettingsFromUI(false);
+        showToast('Gemini API 接続成功！設定を保存しました', 'success');
       } catch (err) {
         showToast(`接続エラー: ${err.message}`, 'error');
       } finally {
@@ -1526,7 +1607,12 @@
       'serviceWorker' in navigator &&
       (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')
     ) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
+      navigator.serviceWorker
+        .register('./sw.js')
+        .then((reg) => {
+          if (reg && typeof reg.update === 'function') reg.update().catch(() => {});
+        })
+        .catch(() => {});
     }
   }
 
@@ -1535,8 +1621,13 @@
     window.MeishiCamera.init();
     bindEvents();
     registerServiceWorker();
-    updateDriveUI();
-    await loadCards();
+    await window.MeishiDB.hydrateSettingsFromDB();
+    renderSettingsView();
+    try {
+      await loadCards();
+    } catch (_) {
+      renderCurrentView();
+    }
   }
 
   document.addEventListener('DOMContentLoaded', boot);
