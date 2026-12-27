@@ -1498,7 +1498,7 @@ button {
   align-items: center;
   justify-content: center;
   pointer-events: none;
-  padding: 24px;
+  padding: 16px 24px 76px;
 }
 
 .guide-frame {
@@ -2141,4 +2141,134 @@ button {
 .pin-key-invisible {
   visibility: hidden;
   pointer-events: none;
+}
+
+/* ========== カメラピント改善（ズーム・タップフォーカス・MF・ライト） ========== */
+.camera-top-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.camera-ctrl-btn.active {
+  background: #F59E0B;
+  color: #0F172A;
+}
+
+#camera-video {
+  transition: transform 0.2s ease-out;
+  transform-origin: center center;
+}
+
+.focus-reticle {
+  position: absolute;
+  width: 68px;
+  height: 68px;
+  margin-left: -34px;
+  margin-top: -34px;
+  border: 2px solid #FACC15;
+  border-radius: 10px;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+  z-index: 6;
+}
+
+.focus-reticle.animate {
+  animation: focusPulse 0.45s ease-out;
+}
+
+@keyframes focusPulse {
+  0% { transform: scale(1.45); opacity: 0.4; }
+  60% { transform: scale(0.95); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+.camera-focus-controls {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 10px;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+}
+
+.camera-mf-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: min(92%, 340px);
+  background: rgba(15, 23, 42, 0.78);
+  backdrop-filter: blur(8px);
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.mf-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: #CBD5E1;
+}
+
+.camera-mf-wrap input[type="range"] {
+  flex: 1;
+  accent-color: #38BDF8;
+}
+
+.mf-af-btn {
+  font-size: 11px;
+  font-weight: 800;
+  color: #0F172A;
+  background: #38BDF8;
+  padding: 3px 9px;
+  border-radius: 999px;
+}
+
+.camera-zoom-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.zoom-pills {
+  display: inline-flex;
+  background: rgba(15, 23, 42, 0.78);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+  padding: 3px;
+  gap: 3px;
+}
+
+.zoom-pill {
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  color: #E2E8F0;
+}
+
+.zoom-pill.active {
+  background: #FACC15;
+  color: #0F172A;
+}
+
+.native-tip-btn {
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #FFFFFF;
+  background: rgba(37, 99, 235, 0.9);
+  border: 1px solid rgba(147, 197, 253, 0.45);
+  backdrop-filter: blur(6px);
+}
+
+.native-tip-btn:active {
+  background: #1D4ED8;
 }

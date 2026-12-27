@@ -419,20 +419,30 @@
       <div class="camera-topbar">
         <button id="btn-camera-close" class="camera-ctrl-btn" aria-label="閉じる">&times;</button>
         <div class="camera-step-badge" id="camera-step-badge">表面を撮影</div>
-        <button id="btn-camera-switch" class="camera-ctrl-btn" title="カメラ切替" aria-label="カメラ切替">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/>
-            <path d="M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5"/>
-            <circle cx="12" cy="12" r="3"/>
-            <path d="m18 22-3-3 3-3"/>
-            <path d="m6 2 3 3-3 3"/>
-          </svg>
-        </button>
+        <div class="camera-top-right">
+          <button id="btn-camera-torch" class="camera-ctrl-btn hidden" title="ライトON/OFF" aria-label="ライトON/OFF">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+            </svg>
+          </button>
+          <button id="btn-camera-switch" class="camera-ctrl-btn" title="レンズ・カメラ切替" aria-label="レンズ・カメラ切替">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/>
+              <path d="M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5"/>
+              <circle cx="12" cy="12" r="3"/>
+              <path d="m18 22-3-3 3-3"/>
+              <path d="m6 2 3 3-3 3"/>
+            </svg>
+          </button>
+        </div>
       </div>
 
-      <div class="camera-viewport">
+      <div id="camera-viewport" class="camera-viewport">
         <video id="camera-video" autoplay playsinline muted></video>
         <canvas id="camera-canvas" class="hidden"></canvas>
+
+        <!-- タップフォーカス枠（タップ位置に表示） -->
+        <div id="camera-focus-reticle" class="focus-reticle hidden" aria-hidden="true"></div>
 
         <!-- 名刺枠ガイドオーバーレイ（91:55） -->
         <div id="camera-guide-overlay" class="camera-guide-overlay">
@@ -441,7 +451,27 @@
             <span class="corner tr"></span>
             <span class="corner bl"></span>
             <span class="corner br"></span>
-            <span class="guide-hint" id="camera-guide-hint">名刺を枠内に合わせてください</span>
+            <span class="guide-hint" id="camera-guide-hint">20cmほど離して枠に合わせ、画面タップでピント調整</span>
+          </div>
+        </div>
+
+        <!-- ズーム・ピント調整コントロール＆標準カメラ切替 -->
+        <div id="camera-focus-controls" class="camera-focus-controls">
+          <div id="camera-mf-wrap" class="camera-mf-wrap hidden">
+            <span class="mf-label">近</span>
+            <input id="camera-mf-slider" type="range" min="0" max="1" step="0.01" aria-label="ピント距離調整" />
+            <span class="mf-label">遠</span>
+            <button type="button" id="btn-camera-af-reset" class="mf-af-btn">AF</button>
+          </div>
+          <div class="camera-zoom-row">
+            <div class="zoom-pills" role="group" aria-label="ズーム倍率">
+              <button type="button" class="zoom-pill" data-zoom="1">1.0x</button>
+              <button type="button" class="zoom-pill active" data-zoom="1.5">1.5x</button>
+              <button type="button" class="zoom-pill" data-zoom="2">2.0x</button>
+            </div>
+            <button type="button" id="btn-native-camera-tip" class="native-tip-btn">
+              📷 ピントが合わない時は標準カメラ
+            </button>
           </div>
         </div>
 
