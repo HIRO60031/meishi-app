@@ -1,12 +1,170 @@
 /**
  * 高性能 AI OCR モジュール（Gemini Vision API）
- * 日本語名刺（縦書き・横書き・英語併記・両面）から構造化データと「ふりがな」を高精度抽出します
+ * - 日本語名刺（縦書き・横書き・英語併記・両面）から構造化データと「ふりがな」を高精度抽出
+ * - 404（モデル非対応）/ 429（モデル別クォータ上限）時に利用可能な最新Flashモデルへ自動フォールバック
+ * - APIキー自動サニタイズ＆エラー原因の日本語診断
  */
 window.MeishiOCR = (function () {
+  const FALLBACK_MODEL_PRIORITY = [
+    'gemini-2.5-flash',
+    'gemini-2.5-flash-lite',
+    'gemini-2.0-flash',
+    'gemini-2.0-flash-lite',
+    'gemini-1.5-flash'
+  ];
+
+  function sanitizeApiKey(rawKey) {
+    return String(rawKey || '')
+      .replace(/[\s\u3000"'`]/g, '')
+      .trim();
+  }
+
+  function validateApiKeyFormat(key) {
+    if (!key) {
+      throw new Error('Gemini APIキーを入力してください。');
+    }
+    if (key.includes('apps.googleusercontent.com')) {
+      throw new Error('Google OAuth クライアントIDが入力されています。Google AI Studio で作成した「AIza...」の Gemini API キーを入力してください。');
+    }
+    if (key.length < 20) {
+      throw new Error('APIキーが短すぎます。Google AI Studio から全文をコピーして貼り付けてください。');
+    }
+  }
+
   function parseDataUrl(dataUrl) {
     const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl || '');
     if (!match) return null;
     return { mimeType: match[1], data: match[2] };
+  }
+
+  function diagnoseApiError(status, rawMessage) {
+    const msg = String(rawMessage || '');
+    const lower = msg.toLowerCase();
+
+    if (status === 0 || lower.includes('failed to fetch') || lower.includes('networkerror')) {
+      return `通信エラー（サーバーへ接続できませんでした）。インターネット接続またはブラウザの広告ブロッカー等を確認してください。[詳細: ${msg}]`;
+    }
+    if (status === 400 && (lower.includes('api key not valid') || lower.includes('api_key_invalid'))) {
+      return `APIキーが無効です（HTTP 400）。Google AI Studio でキーを確認・再コピーしてください。[詳細: ${msg}]`;
+    }
+    if (status === 403 || lower.includes('permission_denied') || lower.includes('referer') || lower.includes('referrer')) {
+      return `アクセスが拒否されました（HTTP 403）。APIキーの「ウェブサイト制限（HTTPリファラー）」が設定されている場合は https://hiro60031.github.io/* を許可するか制限を解除してください。[詳細: ${msg}]`;
+    }
+    if (status === 404 || lower.includes('not found') || lower.includes('is not found')) {
+      return `指定モデルが利用できません（HTTP 404）。別のモデルを選択してお試しください。[詳細: ${msg}]`;
+    }
+    if (status === 429 || lower.includes('quota') || lower.includes('resource_exhausted') || lower.includes('rate limit')) {
+      return `APIの利用上限（クォータ）に達しています（HTTP 429）。少し待つか「gemini-2.5-flash-lite」をお試しください。[詳細: ${msg}]`;
+    }
+    return `Gemini APIエラー（HTTP ${status}）: ${msg}`;
+  }
+
+  /**
+   * 現在のAPIキーで generateContent が使えるモデル名一覧を取得
+   */
+  async function listAvailableModels(apiKey) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(url, { method: 'GET' });
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const j = await res.json();
+        if (j && j.error && j.error.message) msg = j.error.message;
+      } catch (_) {}
+      const err = new Error(diagnoseApiError(res.status, msg));
+      err.status = res.status;
+      throw err;
+    }
+    const data = await res.json();
+    const models = (data.models || [])
+      .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+      .map((m) => String(m.name || '').replace(/^models\//, ''))
+      .filter(Boolean);
+    return models;
+  }
+
+  function buildCandidateModels(preferredModel, availableModels) {
+    const ordered = [];
+    const add = (m) => {
+      if (m && !ordered.includes(m)) ordered.push(m);
+    };
+    add(preferredModel);
+
+    if (Array.isArray(availableModels) && availableModels.length > 0) {
+      FALLBACK_MODEL_PRIORITY.forEach((m) => {
+        if (availableModels.includes(m)) add(m);
+      });
+      // 利用可能な flash 系モデルをさらに追加
+      availableModels
+        .filter((m) => /gemini.*flash/i.test(m) && !/audio|tts|image|thinking|exp/i.test(m))
+        .forEach(add);
+    } else {
+      FALLBACK_MODEL_PRIORITY.forEach(add);
+    }
+    return ordered.slice(0, 5);
+  }
+
+  async function callGenerateContent(apiKey, model, bodyObj) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    let res;
+    try {
+      res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(bodyObj)
+      });
+    } catch (netErr) {
+      const err = new Error(diagnoseApiError(0, netErr && netErr.message ? netErr.message : 'Network error'));
+      err.status = 0;
+      throw err;
+    }
+
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const j = await res.json();
+        if (j && j.error && j.error.message) msg = j.error.message;
+      } catch (_) {}
+      const err = new Error(diagnoseApiError(res.status, msg));
+      err.status = res.status;
+      err.rawMessage = msg;
+      throw err;
+    }
+    return res.json();
+  }
+
+  /**
+   * 選択モデルで失敗（404/429）した場合に利用可能なFlashモデルへ自動フォールバック実行
+   */
+  async function generateWithFallback(apiKey, preferredModel, bodyObj) {
+    let availableModels = [];
+    try {
+      availableModels = await listAvailableModels(apiKey);
+    } catch (listErr) {
+      // 400(無効キー) / 403(拒否) / 0(通信不可) は即座にエラー返却
+      if (listErr.status === 400 || listErr.status === 403 || listErr.status === 0) {
+        throw listErr;
+      }
+    }
+
+    const candidates = buildCandidateModels(preferredModel, availableModels);
+    let lastError = null;
+
+    for (const model of candidates) {
+      try {
+        const payload = await callGenerateContent(apiKey, model, bodyObj);
+        return { payload, usedModel: model, switched: model !== preferredModel };
+      } catch (err) {
+        lastError = err;
+        // 404（モデル非存在）または 429（モデル別クォータ超過）のときだけ次候補へフォールバック
+        if (err.status === 404 || err.status === 429) {
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    throw lastError || new Error('Gemini APIへの接続に失敗しました。');
   }
 
   const SYSTEM_PROMPT = [
@@ -42,13 +200,28 @@ window.MeishiOCR = (function () {
     '}'
   ].join('\n');
 
-  async function extractCardInfo(frontDataUrl, backDataUrl, settings) {
-    const apiKey = (settings && settings.geminiApiKey || '').trim();
-    const model = (settings && settings.geminiModel || 'gemini-2.5-flash').trim();
-
-    if (!apiKey) {
-      throw new Error('Gemini APIキーが未設定です。「設定」タブからAPIキーを登録してください。');
+  function extractJsonObject(rawText) {
+    const cleaned = String(rawText || '')
+      .replace(/^```json\s*/i, '')
+      .replace(/^```\s*/i, '')
+      .replace(/```\s*$/i, '')
+      .trim();
+    try {
+      return JSON.parse(cleaned);
+    } catch (_) {
+      const start = cleaned.indexOf('{');
+      const end = cleaned.lastIndexOf('}');
+      if (start >= 0 && end > start) {
+        return JSON.parse(cleaned.slice(start, end + 1));
+      }
+      throw new Error('OCR結果のJSON解析に失敗しました。もう一度お試しください。');
     }
+  }
+
+  async function extractCardInfo(frontDataUrl, backDataUrl, settings) {
+    const apiKey = sanitizeApiKey(settings && settings.geminiApiKey);
+    const model = String((settings && settings.geminiModel) || 'gemini-2.5-flash').trim();
+    validateApiKeyFormat(apiKey);
 
     const parts = [{ text: SYSTEM_PROMPT }];
     const front = parseDataUrl(frontDataUrl);
@@ -60,55 +233,46 @@ window.MeishiOCR = (function () {
 
     if (front) {
       parts.push({ text: '【名刺 表面】' });
-      parts.push({ inline_data: { mime_type: front.mimeType, data: front.data } });
+      parts.push({ inlineData: { mimeType: front.mimeType, data: front.data } });
     }
     if (back) {
       parts.push({ text: '【名刺 裏面】' });
-      parts.push({ inline_data: { mime_type: back.mimeType, data: back.data } });
+      parts.push({ inlineData: { mimeType: back.mimeType, data: back.data } });
     }
 
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts }],
-        generationConfig: {
-          temperature: 0.1,
-          responseMimeType: 'application/json'
-        }
-      })
+    const { payload, usedModel, switched } = await generateWithFallback(apiKey, model, {
+      contents: [{ role: 'user', parts }],
+      generationConfig: {
+        temperature: 0.1,
+        responseMimeType: 'application/json'
+      }
     });
 
-    if (!res.ok) {
-      let detail = `HTTP ${res.status}`;
-      try {
-        const errJson = await res.json();
-        if (errJson && errJson.error && errJson.error.message) {
-          detail = errJson.error.message;
-        }
-      } catch (_) {}
-      throw new Error(`OCR APIエラー: ${detail}`);
+    // 自動フォールバックで別モデルが成功したら設定も更新
+    if (switched && window.MeishiDB) {
+      window.MeishiDB.saveSettings({ geminiModel: usedModel });
     }
 
-    const payload = await res.json();
-    const rawText =
+    const candidateParts =
       payload &&
       payload.candidates &&
       payload.candidates[0] &&
       payload.candidates[0].content &&
-      payload.candidates[0].content.parts &&
-      payload.candidates[0].content.parts.map((p) => p.text || '').join('\n');
+      payload.candidates[0].content.parts;
+
+    const rawText = Array.isArray(candidateParts)
+      ? candidateParts
+          .filter((p) => !p.thought && typeof p.text === 'string')
+          .map((p) => p.text)
+          .join('\n')
+      : '';
 
     if (!rawText) {
-      throw new Error('OCRの応答が空でした。もう一度お試しください。');
+      throw new Error('OCRの応答が空でした。名刺が明るく写っているか確認してもう一度お試しください。');
     }
 
-    const cleaned = rawText.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```\s*$/i, '').trim();
-    const parsed = JSON.parse(cleaned);
+    const parsed = extractJsonObject(rawText);
 
-    // ひらがな正規化＆安全化
     return {
       name: String(parsed.name || '').trim(),
       nameKana: window.MeishiKana.normalizeToHiragana(parsed.nameKana || ''),
@@ -125,36 +289,26 @@ window.MeishiOCR = (function () {
       postalCode: String(parsed.postalCode || '').replace(/^〒\s*/, '').trim(),
       address: String(parsed.address || '').trim(),
       website: String(parsed.website || '').trim(),
-      otherNotes: String(parsed.otherNotes || '').trim()
+      otherNotes: String(parsed.otherNotes || '').trim(),
+      usedModel
     };
   }
 
   async function testConnection(apiKey, model) {
-    const key = (apiKey || '').trim();
-    if (!key) throw new Error('APIキーを入力してください');
-    const targetModel = (model || 'gemini-2.5-flash').trim();
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(key)}`;
+    const key = sanitizeApiKey(apiKey);
+    validateApiKeyFormat(key);
+    const targetModel = String(model || 'gemini-2.5-flash').trim();
 
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: 'OK とだけ返答してください' }] }]
-      })
+    const { usedModel, switched } = await generateWithFallback(key, targetModel, {
+      contents: [{ role: 'user', parts: [{ text: 'OK' }] }]
     });
 
-    if (!res.ok) {
-      let msg = `HTTP ${res.status}`;
-      try {
-        const j = await res.json();
-        if (j && j.error && j.error.message) msg = j.error.message;
-      } catch (_) {}
-      throw new Error(msg);
-    }
-    return true;
+    return { ok: true, usedModel, switched, sanitizedKey: key };
   }
 
   return {
+    sanitizeApiKey,
+    listAvailableModels,
     extractCardInfo,
     testConnection
   };

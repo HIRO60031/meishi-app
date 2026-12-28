@@ -2362,3 +2362,9 @@ button {
   color: var(--text-muted);
   padding: 8px 0 4px;
 }
+
+.ocr-saved-status.error {
+  background: #FEF2F2;
+  border-color: #FECACA;
+  color: #991B1B;
+}

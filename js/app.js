@@ -1238,7 +1238,8 @@
     const modelEl = document.getElementById('select-gemini-model');
     const camEl = document.getElementById('select-camera-mode');
 
-    const key = keyEl ? keyEl.value.trim() : '';
+    const key = keyEl ? window.MeishiOCR.sanitizeApiKey(keyEl.value) : '';
+    if (keyEl && keyEl.value !== key) keyEl.value = key;
     const model = modelEl ? modelEl.value : 'gemini-2.5-flash';
     const cameraMode = camEl ? camEl.value : 'native';
     const syncOcrEl = document.getElementById('toggle-sync-ocr-drive');
@@ -1563,17 +1564,41 @@
     });
 
     bindById('btn-test-ocr-config', 'click', async () => {
-      const key = document.getElementById('input-gemini-key').value.trim();
-      const model = document.getElementById('select-gemini-model').value;
+      const keyInput = document.getElementById('input-gemini-key');
+      const modelSelect = document.getElementById('select-gemini-model');
+      const statusEl = document.getElementById('ocr-saved-status');
+      const key = window.MeishiOCR.sanitizeApiKey(keyInput ? keyInput.value : '');
+      if (keyInput) keyInput.value = key;
+      const model = modelSelect ? modelSelect.value : 'gemini-2.5-flash';
       const btn = document.getElementById('btn-test-ocr-config');
       btn.disabled = true;
       btn.textContent = 'テスト中...';
+      if (statusEl) {
+        statusEl.className = 'ocr-saved-status';
+        statusEl.textContent = '🔄 Gemini API への接続と利用可能モデルを確認中...';
+      }
       try {
-        await window.MeishiOCR.testConnection(key, model);
+        const res = await window.MeishiOCR.testConnection(key, model);
+        if (modelSelect && res.usedModel) {
+          // プルダウンに無いモデルへ自動フォールバックした場合は動的に選択肢を追加
+          if (!Array.from(modelSelect.options).some((o) => o.value === res.usedModel)) {
+            const opt = document.createElement('option');
+            opt.value = res.usedModel;
+            opt.textContent = `${res.usedModel}（自動検出）`;
+            modelSelect.appendChild(opt);
+          }
+          modelSelect.value = res.usedModel;
+        }
         saveOcrSettingsFromUI(false);
-        showToast('Gemini API 接続成功！設定を保存しました', 'success');
+        const switchNote = res.switched ? `（自動で ${res.usedModel} へ切替）` : `（${res.usedModel}）`;
+        showToast(`Gemini API 接続成功！${switchNote}`, 'success');
       } catch (err) {
-        showToast(`接続エラー: ${err.message}`, 'error');
+        const errMsg = err.message || '接続エラーが発生しました';
+        if (statusEl) {
+          statusEl.className = 'ocr-saved-status error';
+          statusEl.textContent = `❌ ${errMsg}`;
+        }
+        showToast(`接続エラー: ${errMsg}`, 'error');
       } finally {
         btn.disabled = false;
         btn.textContent = '接続テスト';
