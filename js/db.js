@@ -221,7 +221,7 @@ window.MeishiDB = (function () {
   function getDefaultSettings() {
     return {
       geminiApiKey: '',
-      geminiModel: 'gemini-2.5-flash',
+      geminiModel: 'gemini-3.5-flash-lite',
       googleClientId: '',
       autoSyncDrive: true,
       syncOcrSettingsToDrive: true,

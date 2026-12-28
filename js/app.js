@@ -1200,7 +1200,7 @@
     };
     setVal('input-google-client-id', s.googleClientId || '');
     setVal('input-gemini-key', s.geminiApiKey || '');
-    setVal('select-gemini-model', s.geminiModel || 'gemini-2.5-flash');
+    setVal('select-gemini-model', s.geminiModel || 'gemini-3.5-flash-lite');
     setVal('select-camera-mode', s.cameraMode || 'native');
     const autoSyncEl = document.getElementById('toggle-auto-sync');
     if (autoSyncEl) autoSyncEl.checked = s.autoSyncDrive !== false;
@@ -1240,7 +1240,7 @@
 
     const key = keyEl ? window.MeishiOCR.sanitizeApiKey(keyEl.value) : '';
     if (keyEl && keyEl.value !== key) keyEl.value = key;
-    const model = modelEl ? modelEl.value : 'gemini-2.5-flash';
+    const model = modelEl ? modelEl.value : 'gemini-3.5-flash-lite';
     const cameraMode = camEl ? camEl.value : 'native';
     const syncOcrEl = document.getElementById('toggle-sync-ocr-drive');
     const syncOcrSettingsToDrive = syncOcrEl ? syncOcrEl.checked : true;
@@ -1569,7 +1569,7 @@
       const statusEl = document.getElementById('ocr-saved-status');
       const key = window.MeishiOCR.sanitizeApiKey(keyInput ? keyInput.value : '');
       if (keyInput) keyInput.value = key;
-      const model = modelSelect ? modelSelect.value : 'gemini-2.5-flash';
+      const model = modelSelect ? modelSelect.value : 'gemini-3.5-flash-lite';
       const btn = document.getElementById('btn-test-ocr-config');
       btn.disabled = true;
       btn.textContent = 'テスト中...';

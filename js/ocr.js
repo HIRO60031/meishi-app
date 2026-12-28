@@ -6,11 +6,13 @@
  */
 window.MeishiOCR = (function () {
   const FALLBACK_MODEL_PRIORITY = [
-    'gemini-2.5-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3.5-flash',
+    'gemini-3.0-flash',
+    'gemini-3.0-flash-lite',
     'gemini-2.5-flash-lite',
-    'gemini-2.0-flash',
-    'gemini-2.0-flash-lite',
-    'gemini-1.5-flash'
+    'gemini-2.5-flash',
+    'gemini-2.0-flash'
   ];
 
   function sanitizeApiKey(rawKey) {
@@ -80,7 +82,27 @@ window.MeishiOCR = (function () {
       .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
       .map((m) => String(m.name || '').replace(/^models\//, ''))
       .filter(Boolean);
+    // バージョン番号が大きい最新モデルを先頭へ並べる
+    models.sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
     return models;
+  }
+
+  function extractRecommendedModelFromError(rawMessage) {
+    const m = /use\s+models\/([a-zA-Z0-9._-]+)/i.exec(String(rawMessage || ''));
+    return m ? m[1] : null;
+  }
+
+  function isFallbackableModelError(err) {
+    if (!err) return false;
+    if (err.status === 404 || err.status === 429) return true;
+    const msg = String(err.rawMessage || err.message || '').toLowerCase();
+    return (
+      msg.includes('no longer available') ||
+      msg.includes('deprecated') ||
+      msg.includes('not found') ||
+      msg.includes('not supported') ||
+      msg.includes('please update your code to use models/')
+    );
   }
 
   function buildCandidateModels(preferredModel, availableModels) {
@@ -134,30 +156,39 @@ window.MeishiOCR = (function () {
   }
 
   /**
-   * 選択モデルで失敗（404/429）した場合に利用可能なFlashモデルへ自動フォールバック実行
+   * 選択モデルで失敗（提供終了・404・429）した場合に推奨モデルまたは利用可能な最新Flashモデルへ自動フォールバック実行
    */
   async function generateWithFallback(apiKey, preferredModel, bodyObj) {
     let availableModels = [];
     try {
       availableModels = await listAvailableModels(apiKey);
     } catch (listErr) {
-      // 400(無効キー) / 403(拒否) / 0(通信不可) は即座にエラー返却
       if (listErr.status === 400 || listErr.status === 403 || listErr.status === 0) {
         throw listErr;
       }
     }
 
     const candidates = buildCandidateModels(preferredModel, availableModels);
+    const tried = new Set();
     let lastError = null;
 
-    for (const model of candidates) {
+    while (candidates.length > 0 && tried.size < 6) {
+      const model = candidates.shift();
+      if (!model || tried.has(model)) continue;
+      tried.add(model);
+
       try {
         const payload = await callGenerateContent(apiKey, model, bodyObj);
         return { payload, usedModel: model, switched: model !== preferredModel };
       } catch (err) {
         lastError = err;
-        // 404（モデル非存在）または 429（モデル別クォータ超過）のときだけ次候補へフォールバック
-        if (err.status === 404 || err.status === 429) {
+        // エラー文に推奨モデル（例: models/gemini-3.5-flash-lite）が含まれていれば最優先で次へ追加
+        const suggested = extractRecommendedModelFromError(err.rawMessage || err.message);
+        if (suggested && !tried.has(suggested)) {
+          candidates.unshift(suggested);
+          continue;
+        }
+        if (isFallbackableModelError(err)) {
           continue;
         }
         throw err;
@@ -220,7 +251,7 @@ window.MeishiOCR = (function () {
 
   async function extractCardInfo(frontDataUrl, backDataUrl, settings) {
     const apiKey = sanitizeApiKey(settings && settings.geminiApiKey);
-    const model = String((settings && settings.geminiModel) || 'gemini-2.5-flash').trim();
+    const model = String((settings && settings.geminiModel) || 'gemini-3.5-flash-lite').trim();
     validateApiKeyFormat(apiKey);
 
     const parts = [{ text: SYSTEM_PROMPT }];
@@ -297,7 +328,7 @@ window.MeishiOCR = (function () {
   async function testConnection(apiKey, model) {
     const key = sanitizeApiKey(apiKey);
     validateApiKeyFormat(key);
-    const targetModel = String(model || 'gemini-2.5-flash').trim();
+    const targetModel = String(model || 'gemini-3.5-flash-lite').trim();
 
     const { usedModel, switched } = await generateWithFallback(key, targetModel, {
       contents: [{ role: 'user', parts: [{ text: 'OK' }] }]

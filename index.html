@@ -11,7 +11,7 @@
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" href="./icons/icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="./icons/icon.svg" />
-  <link rel="stylesheet" href="./css/styles.css?v=1.7.2" />
+  <link rel="stylesheet" href="./css/styles.css?v=1.7.3" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -22,7 +22,7 @@
           <img src="./icons/icon.svg" alt="" class="brand-icon" />
           <div class="brand-text">
             <h1 class="brand-title">MeishiHub</h1>
-            <span class="version-pill">v1.7.2</span>
+            <span class="version-pill">v1.7.3</span>
             <span id="card-count-badge" class="count-pill">0枚</span>
           </div>
         </div>
@@ -264,7 +264,7 @@
               <div class="form-group">
                 <label for="input-gemini-key">Gemini API キー</label>
                 <div class="password-wrap">
-                  <input id="input-gemini-key" type="password" placeholder="AIzaSy..." autocomplete="off" />
+                  <input id="input-gemini-key" type="password" placeholder="AIzaSy... または AQ...." autocomplete="off" />
                   <button id="btn-toggle-key-vis" class="btn-ghost-sm" type="button">表示</button>
                 </div>
                 <p class="field-hint">APIキーはこの端末のブラウザ内にのみ保存され、GoogleのGemini APIへ直接送信されます。</p>
@@ -273,10 +273,11 @@
               <div class="form-group">
                 <label for="select-gemini-model">使用モデル</label>
                 <select id="select-gemini-model">
-                  <option value="gemini-2.5-flash">gemini-2.5-flash（推奨・高精度＆高速）</option>
-                  <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite（無料枠が広い・超高速）</option>
-                  <option value="gemini-2.0-flash">gemini-2.0-flash（安定）</option>
-                  <option value="gemini-2.5-pro">gemini-2.5-pro（最高精度）</option>
+                  <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite（推奨・最新＆高速）</option>
+                  <option value="gemini-3.5-flash">gemini-3.5-flash（最新・高精度）</option>
+                  <option value="gemini-3.0-flash">gemini-3.0-flash（安定）</option>
+                  <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite（旧世代・軽量）</option>
+                  <option value="gemini-2.5-flash">gemini-2.5-flash（既存ユーザー向け）</option>
                 </select>
               </div>
 
@@ -356,7 +357,7 @@
                 </div>
                 <div>
                   <h2>スマホのホーム画面に追加（PWA）</h2>
-                  <p class="settings-sub">アプリのようにフルスクリーンで素早く起動できます（現在 v1.7.2）</p>
+                  <p class="settings-sub">アプリのようにフルスクリーンで素早く起動できます（現在 v1.7.3）</p>
                 </div>
               </div>
               <button type="button" id="btn-install-pwa" class="btn btn-primary full-width hidden">この端末にアプリをインストール</button>
@@ -367,7 +368,7 @@
               </div>
             </div>
 
-            <div class="app-version-footer">MeishiHub バージョン v1.7.2</div>
+            <div class="app-version-footer">MeishiHub バージョン v1.7.3</div>
           </div>
         </section>
       </main>
@@ -778,13 +779,13 @@
   <script async defer src="https://accounts.google.com/gsi/client"></script>
 
   <!-- アプリモジュール（file:// でも HTTP(S) でも動作する順序ロード） -->
-  <script src="./js/kana.js?v=1.7.2"></script>
-  <script src="./js/db.js?v=1.7.2"></script>
-  <script src="./js/security.js?v=1.7.2"></script>
-  <script src="./js/camera.js?v=1.7.2"></script>
-  <script src="./js/ocr.js?v=1.7.2"></script>
-  <script src="./js/drive.js?v=1.7.2"></script>
-  <script src="./js/sample.js?v=1.7.2"></script>
-  <script src="./js/app.js?v=1.7.2"></script>
+  <script src="./js/kana.js?v=1.7.3"></script>
+  <script src="./js/db.js?v=1.7.3"></script>
+  <script src="./js/security.js?v=1.7.3"></script>
+  <script src="./js/camera.js?v=1.7.3"></script>
+  <script src="./js/ocr.js?v=1.7.3"></script>
+  <script src="./js/drive.js?v=1.7.3"></script>
+  <script src="./js/sample.js?v=1.7.3"></script>
+  <script src="./js/app.js?v=1.7.3"></script>
 </body>
 </html>
