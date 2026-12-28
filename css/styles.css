@@ -2497,3 +2497,20 @@ button {
   color: #475569;
   background: #E2E8F0;
 }
+
+.sub-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 10px;
+  margin: 4px 0 6px;
+  background: #E2E8F0;
+  color: #334155;
+  font-size: 11.5px;
+  font-weight: 800;
+  border-radius: 7px;
+}
+
+.sub-inner-group:last-of-type {
+  margin-bottom: 4px;
+}

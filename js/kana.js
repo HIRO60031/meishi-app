@@ -195,9 +195,10 @@ window.MeishiKana = (function () {
   }
 
   /**
-   * 会社別ビュー用に会社単位でグループ化し、あ〜わ行に振り分け
+   * 会社単位でグループ化し、あ〜わ行に振り分け（昇順・降順対応）
    */
-  function groupByCompany(cards) {
+  function groupByCompany(cards, sortDir = 'asc') {
+    const dir = sortDir === 'desc' ? -1 : 1;
     const companyMap = new Map();
 
     cards.forEach((card) => {
@@ -224,9 +225,9 @@ window.MeishiKana = (function () {
     });
 
     companies.sort((a, b) => {
-      const gDiff = KANA_GROUP_ORDER[a.group] - KANA_GROUP_ORDER[b.group];
+      const gDiff = (KANA_GROUP_ORDER[a.group] - KANA_GROUP_ORDER[b.group]) * dir;
       if (gDiff !== 0) return gDiff;
-      return a.sortKey.localeCompare(b.sortKey, 'ja', { numeric: true });
+      return a.sortKey.localeCompare(b.sortKey, 'ja', { numeric: true }) * dir;
     });
 
     const sectionMap = new Map();
@@ -235,7 +236,10 @@ window.MeishiKana = (function () {
       sectionMap.get(comp.group).push(comp);
     });
 
-    return KANA_GROUPS.filter((g) => sectionMap.has(g)).map((g) => ({
+    const orderedKeys = KANA_GROUPS.filter((g) => sectionMap.has(g));
+    if (sortDir === 'desc') orderedKeys.reverse();
+
+    return orderedKeys.map((g) => ({
       id: `comp-kana-${g}`,
       label: g === 'A-Z' ? 'A - Z' : g === '#' ? 'その他' : `${g}行`,
       indexKey: g,
