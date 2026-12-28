@@ -2372,3 +2372,128 @@ button {
 .editor-image-actions {
   flex-wrap: wrap;
 }
+
+/* ========== メイン / サブ区分 & 「その他」折りたたみセクション ========== */
+.category-segment {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.cat-seg-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 10px 8px;
+  border-radius: 11px;
+  border: 1.5px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text-sub);
+  font-size: 14px;
+  font-weight: 800;
+  transition: all 0.15s;
+}
+
+.cat-seg-sub {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.cat-seg-btn.active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary-dark);
+}
+
+.cat-seg-btn.active .cat-seg-sub {
+  color: var(--primary);
+}
+
+.cat-seg-btn[data-category="sub"].active {
+  border-color: #64748B;
+  background: #F1F5F9;
+  color: #334155;
+}
+
+.cat-seg-btn[data-category="sub"].active .cat-seg-sub {
+  color: #475569;
+}
+
+.sub-other-section {
+  margin-top: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  overflow: hidden;
+  box-shadow: var(--shadow-xs);
+}
+
+.sub-other-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  background: #F1F5F9;
+  color: #334155;
+  font-size: 13.5px;
+  font-weight: 800;
+  text-align: left;
+}
+
+.sub-other-header:active {
+  background: #E2E8F0;
+}
+
+.sub-other-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sub-other-count {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #475569;
+  background: #FFFFFF;
+  border: 1px solid var(--border);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.sub-other-toggle-pill {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--primary);
+  background: var(--primary-soft);
+  padding: 4px 10px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.sub-other-body {
+  padding: 8px 10px 10px;
+  background: var(--surface-subtle);
+  border-top: 1px solid var(--border-soft);
+}
+
+.sub-collapse-footer-btn {
+  width: 100%;
+  margin-top: 6px;
+  padding: 8px;
+  border-radius: 9px;
+  background: #E2E8F0;
+  color: #334155;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.meta-badge.sub-badge {
+  color: #475569;
+  background: #E2E8F0;
+}

@@ -62,11 +62,11 @@ window.MeishiDB = (function () {
     });
   }
 
-  async function saveCard(card, images = null) {
-    const db = await openDB();
+  function buildCardRecord(card, images = null) {
     const now = new Date().toISOString();
     const record = {
       id: card.id || generateId(),
+      category: card.category === 'sub' ? 'sub' : 'main',
       name: (card.name || '').trim(),
       nameKana: (card.nameKana || '').trim(),
       company: (card.company || '').trim(),
@@ -114,6 +114,14 @@ window.MeishiDB = (function () {
         }
       }
     }
+
+    return record;
+  }
+
+  async function saveCard(card, images = null) {
+    const db = await openDB();
+    const now = new Date().toISOString();
+    const record = buildCardRecord(card, images);
 
     await new Promise((resolve, reject) => {
       const tx = db.transaction(['cards', 'images'], 'readwrite');
@@ -207,6 +215,25 @@ window.MeishiDB = (function () {
     });
   }
 
+  async function getLocalCounts() {
+    try {
+      const db = await openDB();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(['cards', 'images'], 'readonly');
+        const cReq = tx.objectStore('cards').count();
+        const iReq = tx.objectStore('images').count();
+        let cardsCount = 0;
+        let imagesCount = 0;
+        cReq.onsuccess = () => { cardsCount = cReq.result || 0; };
+        iReq.onsuccess = () => { imagesCount = iReq.result || 0; };
+        tx.oncomplete = () => resolve({ cards: cardsCount, images: imagesCount });
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch (_) {
+      return { cards: 0, images: 0 };
+    }
+  }
+
   function computeQuickHash(str) {
     if (!str) return '';
     let h = 5381;
@@ -224,6 +251,7 @@ window.MeishiDB = (function () {
       geminiModel: 'gemini-3.5-flash-lite',
       googleClientId: '',
       autoSyncDrive: true,
+      driveOnlyMode: true, // Google Driveのみ保存（送信成功後に携帯データを自動消去）
       syncOcrSettingsToDrive: true,
       lastSyncAt: null,
       driveUserEmail: '',
@@ -396,7 +424,7 @@ window.MeishiDB = (function () {
 
   function buildCsv(cards) {
     const headers = [
-      '氏名', '氏名ふりがな', '会社名', '会社ふりがな', '部署', '役職',
+      '区分', '氏名', '氏名ふりがな', '会社名', '会社ふりがな', '部署', '役職',
       'メール', '携帯電話', '固定電話', 'FAX', '郵便番号', '住所',
       'Webサイト', '交換場所', 'タグ', 'メモ', '取り込み日時', 'お気に入り'
     ];
@@ -411,6 +439,7 @@ window.MeishiDB = (function () {
         .join(' / ');
       rows.push(
         [
+          c.category === 'sub' ? 'サブ' : 'メイン',
           c.name, c.nameKana, c.company, c.companyKana, c.department, c.title,
           c.email, c.mobile, c.phone, c.fax, c.postalCode, c.address,
           c.website, c.metAt, (c.tags || []).join(' '), memoText,
@@ -451,6 +480,7 @@ window.MeishiDB = (function () {
 
   return {
     generateId,
+    buildCardRecord,
     getAllCards,
     getCard,
     saveCard,
@@ -459,6 +489,7 @@ window.MeishiDB = (function () {
     saveImage,
     getAllImagesMap,
     clearAllData,
+    getLocalCounts,
     getSettings,
     saveSettings,
     hydrateSettingsFromDB,

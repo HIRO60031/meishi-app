@@ -4,21 +4,27 @@
  */
 (function () {
   const state = {
-    cards: [],
-    imageCache: new Map(), // `${cardId}_${side}` -> dataUrl
+    allCards: [], // メモリ上の全名刺（論理削除含む：Drive専用モード時の差分送信に使用）
+    cards: [], // 表示対象のアクティブ名刺
+    imageCache: new Map(), // `${cardId}_${side}` -> dataUrl（RAMキャッシュのみ）
+    dirtyImageKeys: new Set(), // Drive未送信の画像キー
     view: 'cards', // 'cards' | 'companies' | 'favorites' | 'settings'
     sortBy: 'name', // 'name' | 'company' | 'capturedAt'
     sortDir: 'asc', // 'asc' | 'desc'
     searchQuery: '',
     activeTag: '',
     favMode: 'starred', // 'starred' | 'memos' | 'recent'
+    subExpanded: false, // 「その他（サブ）」一括りの展開状態（画面変更で自動折りたたみ）
     selectedCardId: null,
     detailSide: 'front',
     collapsedCompanies: new Set(),
     editor: {
       cardId: null,
+      category: 'main',
       frontImage: null,
       backImage: null,
+      origFrontImage: null,
+      origBackImage: null,
       activeSide: 'front',
       existingMemos: [],
       existingStarred: false,
@@ -75,29 +81,40 @@
     }, 200);
   }
 
+  function isDriveOnlyMode() {
+    return window.MeishiDB.getSettings().driveOnlyMode !== false;
+  }
+
+  function collapseSubGroup() {
+    state.subExpanded = false;
+  }
+
   async function getCachedImage(cardId, side = 'front') {
     const key = `${cardId}_${side}`;
     if (state.imageCache.has(key)) return state.imageCache.get(key);
-    const dataUrl = await window.MeishiDB.getImage(cardId, side);
+    let dataUrl = null;
+    try {
+      dataUrl = await window.MeishiDB.getImage(cardId, side);
+    } catch (_) {}
+    if (!dataUrl && window.MeishiDrive.isConnected()) {
+      dataUrl = await window.MeishiDrive.fetchImageToMemory(cardId, side);
+    }
     if (dataUrl) state.imageCache.set(key, dataUrl);
     return dataUrl;
   }
 
   async function preloadThumbnails(cards) {
+    // Drive専用モード時は必要な分だけメモリへ順次読み込み（IndexedDBには書かない）
+    const targets = cards.filter((c) => c.hasFrontImage && !state.imageCache.has(`${c.id}_front`)).slice(0, 30);
     await Promise.all(
-      cards.map(async (c) => {
-        if (c.hasFrontImage && !state.imageCache.has(`${c.id}_front`)) {
-          const img = await window.MeishiDB.getImage(c.id, 'front');
-          if (img) state.imageCache.set(`${c.id}_front`, img);
-        }
+      targets.map(async (c) => {
+        await getCachedImage(c.id, 'front');
       })
     );
   }
 
-  // ========== データ読み込み & フィルタ ==========
-  async function loadCards() {
-    state.cards = await window.MeishiDB.getAllCards(false);
-    await preloadThumbnails(state.cards);
+  function refreshUIFromMemory() {
+    state.cards = state.allCards.filter((c) => !c.deletedAt);
     document.getElementById('card-count-badge').textContent = `${state.cards.length}枚`;
     updateStorageStats();
     renderTagFilterBar();
@@ -115,6 +132,95 @@
         renderDesktopEmptyDetail();
       }
     }
+  }
+
+  // ========== データ読み込み & フィルタ ==========
+  async function loadCards() {
+    let localAll = [];
+    try {
+      localAll = await window.MeishiDB.getAllCards(true);
+    } catch (_) {}
+
+    // Drive専用モードで既にメモリ上にDrive由来の名刺がある場合はローカル未送信分とマージ
+    if (isDriveOnlyMode() && window.MeishiDrive.isConnected() && state.allCards.length > 0) {
+      const map = new Map();
+      state.allCards.forEach((c) => map.set(c.id, c));
+      localAll.forEach((c) => {
+        const cur = map.get(c.id);
+        if (!cur || new Date(c.updatedAt || 0).getTime() > new Date(cur.updatedAt || 0).getTime()) {
+          map.set(c.id, c);
+        }
+      });
+      state.allCards = Array.from(map.values());
+    } else {
+      state.allCards = localAll;
+    }
+
+    state.cards = state.allCards.filter((c) => !c.deletedAt);
+    await preloadThumbnails(state.cards);
+    refreshUIFromMemory();
+  }
+
+  /**
+   * 名刺の追加・更新・削除を保存する統合ハンドラ
+   * Driveのみ保存モード＋連携中: メモリ更新 → 即座にGoogle Drive送信 → 送信完了後に携帯端末データを自動消去
+   * 未連携または送信失敗時: 安全のため一時保存し、次回Drive送信成功時に携帯から消去
+   */
+  async function persistCardMutation(cardInput, imagesPayload = null, toastMessage = '') {
+    const record = window.MeishiDB.buildCardRecord(cardInput, imagesPayload);
+
+    // メモリ上の全名刺一覧を更新
+    const idx = state.allCards.findIndex((c) => c.id === record.id);
+    if (idx >= 0) state.allCards[idx] = record;
+    else state.allCards.unshift(record);
+
+    if (imagesPayload) {
+      if (imagesPayload.front !== undefined) {
+        if (imagesPayload.front) {
+          state.imageCache.set(`${record.id}_front`, imagesPayload.front);
+          state.dirtyImageKeys.add(`${record.id}_front`);
+        } else {
+          state.imageCache.delete(`${record.id}_front`);
+        }
+      }
+      if (imagesPayload.back !== undefined) {
+        if (imagesPayload.back) {
+          state.imageCache.set(`${record.id}_back`, imagesPayload.back);
+          state.dirtyImageKeys.add(`${record.id}_back`);
+        } else {
+          state.imageCache.delete(`${record.id}_back`);
+        }
+      }
+    }
+
+    if (isDriveOnlyMode() && window.MeishiDrive.isConnected()) {
+      refreshUIFromMemory();
+      const syncOk = await runDriveSync(true, { suppressErrorToast: true });
+      if (syncOk) {
+        if (toastMessage) {
+          showToast(`${toastMessage}（Google Driveへ送信し携帯データは消去しました）`, 'success');
+        }
+        return record;
+      }
+      // 送信失敗時はデータ消失を防ぐため一時退避
+      await window.MeishiDB.saveCard(record, imagesPayload);
+      updateStorageStats();
+      showToast('Drive送信に失敗したため一時保存しました。次回同期時に送信して携帯データを消去します', 'error');
+      return record;
+    }
+
+    // Drive未連携時またはローカル保存モード時
+    await window.MeishiDB.saveCard(record, imagesPayload);
+    await loadCards();
+    if (toastMessage) {
+      if (isDriveOnlyMode()) {
+        showToast(`${toastMessage}（Drive未連携のため一時保存中・送信完了後に携帯から自動消去されます）`, 'success');
+      } else {
+        showToast(toastMessage, 'success');
+      }
+    }
+    scheduleAutoSync();
+    return record;
   }
 
   function getFilteredCards() {
@@ -180,6 +286,7 @@
 
   // ========== ビュー切り替え ==========
   function switchView(viewName) {
+    collapseSubGroup();
     state.view = viewName;
     document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
     const target = document.getElementById(`view-${viewName}`);
@@ -231,6 +338,7 @@
           <div class="card-company">${escapeHtml(card.company || '会社未設定')}</div>
           ${roleText ? `<div class="card-role">${escapeHtml(roleText)}</div>` : ''}
           <div class="card-meta-line">
+            ${card.category === 'sub' ? '<span class="meta-badge sub-badge">サブ</span>' : ''}
             <span class="meta-badge">🕒 ${escapeHtml(capturedShort)}</span>
             ${memoCount > 0 ? `<span class="meta-badge memo">📝 メモ ${memoCount}</span>` : ''}
             ${(card.tags || []).slice(0, 2).map((t) => `<span class="meta-badge tag">#${escapeHtml(t)}</span>`).join('')}
@@ -260,11 +368,11 @@
         const id = btn.dataset.starId;
         const card = state.cards.find((c) => c.id === id);
         if (!card) return;
-        card.starred = !card.starred;
-        card.updatedAt = new Date().toISOString();
-        await window.MeishiDB.saveCard(card);
-        scheduleAutoSync();
-        await loadCards();
+        const updated = Object.assign({}, card, {
+          starred: !card.starred,
+          updatedAt: new Date().toISOString()
+        });
+        await persistCardMutation(updated, null, '');
       });
     });
   }
@@ -306,6 +414,45 @@
     };
   }
 
+  // ========== 「その他（サブ）」一括り折りたたみセクション ==========
+  function buildSubOtherSectionHtml(subCards) {
+    if (!subCards || subCards.length === 0) return '';
+    const sortedSub = window.MeishiKana.sortCardsFlat(subCards, state.sortBy, state.sortDir);
+    const expanded = Boolean(state.subExpanded);
+    return `
+      <div class="sub-other-section" id="sub-other-section">
+        <button type="button" class="sub-other-header" id="btn-sub-other-toggle" aria-expanded="${expanded}">
+          <span class="sub-other-title">
+            <span>その他（サブ）</span>
+            <span class="sub-other-count">${sortedSub.length}名</span>
+          </span>
+          <span class="sub-other-toggle-pill">${expanded ? '▾ 折りたたむ' : '▸ 開く'}</span>
+        </button>
+        <div class="sub-other-body ${expanded ? '' : 'hidden'}" id="sub-other-body">
+          ${sortedSub.map(buildCardRowHtml).join('')}
+          <button type="button" class="sub-collapse-footer-btn" id="btn-sub-other-collapse-bottom">▲ その他を折りたたむ</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function bindSubOtherEvents(container, rerenderFn) {
+    const toggleBtn = container.querySelector('#btn-sub-other-toggle');
+    if (toggleBtn) {
+      toggleBtn.addEventListener('click', () => {
+        state.subExpanded = !state.subExpanded;
+        rerenderFn();
+      });
+    }
+    const collapseBottomBtn = container.querySelector('#btn-sub-other-collapse-bottom');
+    if (collapseBottomBtn) {
+      collapseBottomBtn.addEventListener('click', () => {
+        state.subExpanded = false;
+        rerenderFn();
+      });
+    }
+  }
+
   // ========== 1. 名刺一覧ビュー ==========
   function renderCardsView() {
     const container = document.getElementById('cards-list-container');
@@ -324,7 +471,7 @@
             </svg>
           </div>
           <h3>名刺をスキャンして始めましょう</h3>
-          <p>スマホカメラで名刺を撮影すると、高性能AI OCRで氏名・ふりがな・会社名・連絡先を自動登録し、あ〜わ行で綺麗に整理します。</p>
+          <p>スマホカメラで名刺を撮影すると、高性能AI OCRで自動切り抜き・向き補正・氏名ふりがな登録を行い、Google Driveへ安全に保存します。</p>
           <div class="empty-actions">
             <button id="btn-empty-scan" class="btn btn-primary">📷 カメラで名刺を撮影</button>
             <button id="btn-empty-sample" class="btn btn-secondary">✨ サンプル名刺(7枚)で試す</button>
@@ -350,11 +497,12 @@
       return;
     }
 
-    const groups = window.MeishiKana.sortAndGroupCards(filtered, state.sortBy, state.sortDir);
-    const useKanaIndex = state.sortBy === 'name' || state.sortBy === 'company';
+    const { mainCards, subCards } = window.MeishiKana.splitMainAndSub(filtered);
+    const groups = window.MeishiKana.sortAndGroupCards(mainCards, state.sortBy, state.sortDir);
+    const useKanaIndex = (state.sortBy === 'name' || state.sortBy === 'company') && mainCards.length > 0;
     container.classList.toggle('no-index', !useKanaIndex);
 
-    container.innerHTML = groups
+    const mainHtml = groups
       .map(
         (g) => `
         <div class="section-group" id="${escapeHtml(g.id)}">
@@ -368,7 +516,10 @@
       )
       .join('');
 
+    container.innerHTML = mainHtml + buildSubOtherSectionHtml(subCards);
+
     bindCardRowEvents(container);
+    bindSubOtherEvents(container, renderCardsView);
 
     if (useKanaIndex) {
       const avail = new Set(groups.map((g) => g.indexKey));
@@ -395,8 +546,9 @@
       return;
     }
 
-    const sections = window.MeishiKana.groupByCompany(filtered);
-    container.innerHTML = sections
+    const { mainCards, subCards } = window.MeishiKana.splitMainAndSub(filtered);
+    const sections = window.MeishiKana.groupByCompany(mainCards);
+    const mainHtml = sections
       .map(
         (sec) => `
         <div class="section-group" id="${escapeHtml(sec.id)}">
@@ -433,6 +585,8 @@
       )
       .join('');
 
+    container.innerHTML = mainHtml + buildSubOtherSectionHtml(subCards);
+
     container.querySelectorAll('[data-company-toggle]').forEach((hdr) => {
       hdr.addEventListener('click', () => {
         const name = hdr.dataset.companyToggle;
@@ -443,9 +597,14 @@
     });
 
     bindCardRowEvents(container);
+    bindSubOtherEvents(container, renderCompaniesView);
 
-    const avail = new Set(sections.map((s) => s.indexKey));
-    renderKanaIndexBar(indexBar, avail, 'comp-kana-', document.getElementById('view-companies'));
+    if (sections.length > 0) {
+      const avail = new Set(sections.map((s) => s.indexKey));
+      renderKanaIndexBar(indexBar, avail, 'comp-kana-', document.getElementById('view-companies'));
+    } else {
+      indexBar.classList.add('hidden');
+    }
   }
 
   // ========== 3. お気に入り・メモ・最近ビュー ==========
@@ -488,6 +647,9 @@
   async function openCardDetail(cardId) {
     const card = state.cards.find((c) => c.id === cardId);
     if (!card) return;
+    if (!isDesktopLayout()) {
+      collapseSubGroup();
+    }
     state.selectedCardId = cardId;
     state.detailSide = 'front';
     renderCurrentView();
@@ -590,6 +752,9 @@
               <h2 class="detail-name">${escapeHtml(card.name || '（氏名未入力）')}</h2>
               ${card.nameKana ? `<div class="detail-kana">${escapeHtml(card.nameKana)}</div>` : ''}
             </div>
+            <button type="button" class="btn-ghost-sm" id="btn-detail-toggle-cat" title="メイン／サブを切り替え">
+              ${card.category === 'sub' ? 'サブ（その他）' : 'メイン'}
+            </button>
           </div>
           <div class="detail-company-block">
             <div class="detail-company">${escapeHtml(card.company || '会社未設定')}</div>
@@ -675,24 +840,39 @@
     if (btnBack) btnBack.addEventListener('click', closeMobileDetail);
 
     host.querySelector('#btn-detail-star').addEventListener('click', async () => {
-      card.starred = !card.starred;
-      card.updatedAt = new Date().toISOString();
-      await window.MeishiDB.saveCard(card);
-      scheduleAutoSync();
-      await loadCards();
+      const updated = Object.assign({}, card, {
+        starred: !card.starred,
+        updatedAt: new Date().toISOString()
+      });
+      await persistCardMutation(updated, null, '');
     });
+
+    const btnCat = host.querySelector('#btn-detail-toggle-cat');
+    if (btnCat) {
+      btnCat.addEventListener('click', async () => {
+        const nextCat = card.category === 'sub' ? 'main' : 'sub';
+        const updated = Object.assign({}, card, {
+          category: nextCat,
+          updatedAt: new Date().toISOString()
+        });
+        await persistCardMutation(
+          updated,
+          null,
+          nextCat === 'sub' ? '「サブ（その他）」へ移動しました' : '「メイン」へ移動しました'
+        );
+      });
+    }
 
     host.querySelector('#btn-detail-edit').addEventListener('click', () => openEditor(card));
 
     host.querySelector('#btn-detail-delete').addEventListener('click', async () => {
       if (!confirm(`「${card.name || 'この名刺'}」を削除しますか？`)) return;
-      await window.MeishiDB.softDeleteCard(card.id);
+      const now = new Date().toISOString();
+      const deleted = Object.assign({}, card, { deletedAt: now, updatedAt: now });
       state.selectedCardId = null;
       closeMobileDetail();
       renderDesktopEmptyDetail();
-      showToast('名刺を削除しました');
-      scheduleAutoSync();
-      await loadCards();
+      await persistCardMutation(deleted, null, '名刺を削除しました');
     });
 
     const stage = host.querySelector('#detail-card-stage');
@@ -748,24 +928,22 @@
         text,
         createdAt: new Date().toISOString()
       };
-      card.memos = [newMemo, ...(card.memos || [])];
-      card.updatedAt = new Date().toISOString();
-      await window.MeishiDB.saveCard(card);
-      showToast('メモを追加しました', 'success');
-      scheduleAutoSync();
-      await loadCards();
+      const updated = Object.assign({}, card, {
+        memos: [newMemo, ...(card.memos || [])],
+        updatedAt: new Date().toISOString()
+      });
+      await persistCardMutation(updated, null, 'メモを追加しました');
     });
 
     // メモ削除
     host.querySelectorAll('[data-del-memo]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const memoId = btn.dataset.delMemo;
-        card.memos = (card.memos || []).filter((m) => m.id !== memoId);
-        card.updatedAt = new Date().toISOString();
-        await window.MeishiDB.saveCard(card);
-        showToast('メモを削除しました');
-        scheduleAutoSync();
-        await loadCards();
+        const updated = Object.assign({}, card, {
+          memos: (card.memos || []).filter((m) => m.id !== memoId),
+          updatedAt: new Date().toISOString()
+        });
+        await persistCardMutation(updated, null, 'メモを削除しました');
       });
     });
   }
@@ -819,8 +997,21 @@
     });
   }
 
+  function setEditorCategory(cat) {
+    const val = cat === 'sub' ? 'sub' : 'main';
+    state.editor.category = val;
+    const hiddenEl = document.getElementById('field-category');
+    if (hiddenEl) hiddenEl.value = val;
+    document.querySelectorAll('.cat-seg-btn').forEach((btn) => {
+      const active = btn.dataset.category === val;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+  }
+
   // ========== エディタモーダル ==========
   async function openEditor(card = null, overrideMedia = null) {
+    collapseSubGroup();
     const isEdit = Boolean(card && card.id);
     document.getElementById('editor-title').textContent = isEdit ? '名刺を編集' : '名刺を登録';
 
@@ -837,8 +1028,11 @@
           ? await getCachedImage(card.id, 'back')
           : null;
 
+    const initialCat = isEdit && card.category === 'sub' ? 'sub' : 'main';
+
     state.editor = {
       cardId: isEdit ? card.id : null,
+      category: initialCat,
       frontImage: frontImg,
       backImage: backImg,
       origFrontImage: frontImg,
@@ -848,6 +1042,8 @@
       existingStarred: isEdit ? Boolean(card.starred) : false,
       existingCreatedAt: isEdit ? card.createdAt : null
     };
+
+    setEditorCategory(initialCat);
 
     const setVal = (id, v) => {
       document.getElementById(id).value = v || '';
@@ -1049,49 +1245,42 @@
 
     const capturedInput = getVal('field-capturedAt');
     const capturedAt = capturedInput ? new Date(capturedInput).toISOString() : new Date().toISOString();
+    const category = getVal('field-category') === 'sub' ? 'sub' : 'main';
 
     const now = new Date().toISOString();
-    const saved = await window.MeishiDB.saveCard(
-      {
-        id: state.editor.cardId || undefined,
-        name,
-        nameKana: window.MeishiKana.normalizeToHiragana(getVal('field-nameKana')),
-        company,
-        companyKana: window.MeishiKana.normalizeToHiragana(getVal('field-companyKana')),
-        department: getVal('field-department'),
-        title: getVal('field-title'),
-        email: getVal('field-email'),
-        mobile: getVal('field-mobile'),
-        phone: getVal('field-phone'),
-        fax: getVal('field-fax'),
-        postalCode: getVal('field-postalCode'),
-        address: getVal('field-address'),
-        website: getVal('field-website'),
-        metAt: getVal('field-metAt'),
-        tags,
-        memos,
-        starred: state.editor.existingStarred,
-        capturedAt,
-        createdAt: state.editor.existingCreatedAt || now,
-        updatedAt: now
-      },
-      {
-        front: state.editor.frontImage,
-        back: state.editor.backImage
-      }
-    );
-
-    // 画像キャッシュ更新
-    if (state.editor.frontImage) state.imageCache.set(`${saved.id}_front`, state.editor.frontImage);
-    else state.imageCache.delete(`${saved.id}_front`);
-    if (state.editor.backImage) state.imageCache.set(`${saved.id}_back`, state.editor.backImage);
-    else state.imageCache.delete(`${saved.id}_back`);
+    const cardPayload = {
+      id: state.editor.cardId || undefined,
+      category,
+      name,
+      nameKana: window.MeishiKana.normalizeToHiragana(getVal('field-nameKana')),
+      company,
+      companyKana: window.MeishiKana.normalizeToHiragana(getVal('field-companyKana')),
+      department: getVal('field-department'),
+      title: getVal('field-title'),
+      email: getVal('field-email'),
+      mobile: getVal('field-mobile'),
+      phone: getVal('field-phone'),
+      fax: getVal('field-fax'),
+      postalCode: getVal('field-postalCode'),
+      address: getVal('field-address'),
+      website: getVal('field-website'),
+      metAt: getVal('field-metAt'),
+      tags,
+      memos,
+      starred: state.editor.existingStarred,
+      capturedAt,
+      createdAt: state.editor.existingCreatedAt || now,
+      updatedAt: now
+    };
+    const imgPayload = {
+      front: state.editor.frontImage,
+      back: state.editor.backImage
+    };
 
     closeEditor();
+    const saved = await persistCardMutation(cardPayload, imgPayload, '名刺を保存しました');
     state.selectedCardId = saved.id;
-    showToast('名刺を保存しました', 'success');
-    await loadCards();
-    scheduleAutoSync();
+    refreshUIFromMemory();
   }
 
   // ========== Google Drive 同期 ==========
@@ -1127,7 +1316,7 @@
       : '最終同期: なし';
   }
 
-  async function runDriveSync(silent = false) {
+  async function runDriveSync(silent = false, opts = {}) {
     if (!window.MeishiDrive.isConnected()) {
       const settings = window.MeishiDB.getSettings();
       if (!settings.googleClientId) {
@@ -1135,33 +1324,53 @@
           switchView('settings');
           showToast('設定画面でGoogle OAuthクライアントIDを登録してください');
         }
-        return;
+        return false;
       }
       if (!silent) {
         await handleDriveConnect();
       }
-      return;
+      return false;
     }
 
     const chip = document.getElementById('btn-sync-header');
     chip.classList.add('syncing');
     try {
-      const res = await window.MeishiDrive.syncAll();
+      const res = await window.MeishiDrive.syncAll({
+        memoryCards: state.allCards,
+        memoryImages: state.imageCache,
+        dirtyImageKeys: state.dirtyImageKeys
+      });
       if (!res.skipped) {
-        state.imageCache.clear();
-        await loadCards();
+        state.dirtyImageKeys.clear();
+        if (res.allMergedCards) {
+          state.allCards = res.allMergedCards;
+        }
+        if (isDriveOnlyMode()) {
+          // 送信成功により携帯端末内データは消去済み → メモリ上で最新表示＋サムネイル読込
+          state.cards = state.allCards.filter((c) => !c.deletedAt);
+          await preloadThumbnails(state.cards);
+          refreshUIFromMemory();
+        } else {
+          state.imageCache.clear();
+          await loadCards();
+        }
         renderSettingsView();
         if (!silent) {
           const ocrNote = res.ocrSettingsUpdated ? ' / OCR設定も反映' : '';
+          const clearNote = res.localCleared ? ' / 携帯データ消去済み' : '';
           showToast(
-            `Google Drive同期完了（名刺 ${res.totalCards}枚 / 画像UP ${res.uploadedImages}・DL ${res.downloadedImages}${ocrNote}）`,
+            `Google Drive同期完了（名刺 ${res.totalCards}枚 / 画像UP ${res.uploadedImages}${ocrNote}${clearNote}）`,
             'success'
           );
         }
       }
+      return true;
     } catch (err) {
       document.getElementById('sync-dot').classList.add('error');
-      if (!silent) showToast(err.message || 'Google Drive同期に失敗しました', 'error');
+      if (!silent && !opts.suppressErrorToast) {
+        showToast(err.message || 'Google Drive同期に失敗しました', 'error');
+      }
+      return false;
     } finally {
       chip.classList.remove('syncing');
     }
@@ -1270,6 +1479,8 @@
     setVal('select-camera-mode', s.cameraMode || 'native');
     const autoSyncEl = document.getElementById('toggle-auto-sync');
     if (autoSyncEl) autoSyncEl.checked = s.autoSyncDrive !== false;
+    const driveOnlyEl = document.getElementById('toggle-drive-only-mode');
+    if (driveOnlyEl) driveOnlyEl.checked = s.driveOnlyMode !== false;
     const syncOcrEl = document.getElementById('toggle-sync-ocr-drive');
     if (syncOcrEl) syncOcrEl.checked = s.syncOcrSettingsToDrive !== false;
     updateOcrStatusUI();
@@ -1278,11 +1489,16 @@
     updateStorageStats();
   }
 
-  function updateStorageStats() {
+  async function updateStorageStats() {
     const el = document.getElementById('storage-stats-text');
     if (!el) return;
-    const imgCount = state.cards.filter((c) => c.hasFrontImage || c.hasBackImage).length;
-    el.textContent = `登録名刺: ${state.cards.length}枚（うち画像付き ${imgCount}枚）`;
+    const local = await window.MeishiDB.getLocalCounts();
+    if (isDriveOnlyMode()) {
+      el.textContent = `表示中: ${state.cards.length}枚 / 携帯端末内の残留データ: 名刺${local.cards}件・画像${local.images}件`;
+    } else {
+      const imgCount = state.cards.filter((c) => c.hasFrontImage || c.hasBackImage).length;
+      el.textContent = `登録名刺: ${state.cards.length}枚（うち画像付き ${imgCount}枚 / 端末保存 ${local.cards}件）`;
+    }
   }
 
   async function handleSeedSamples() {
@@ -1384,6 +1600,7 @@
     // 並び替えピル（名前順あ〜 / 会社名順あ〜 / 取込日時順）
     document.querySelectorAll('.sort-pill').forEach((pill) => {
       pill.addEventListener('click', () => {
+        collapseSubGroup();
         const nextSort = pill.dataset.sort;
         state.sortBy = nextSort;
         // 取り込み日時順はデフォルト降順（新しい順）、五十音は昇順（あ〜）
@@ -1399,9 +1616,25 @@
     });
 
     document.getElementById('btn-sort-dir').addEventListener('click', () => {
+      collapseSubGroup();
       state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
       document.getElementById('btn-sort-dir').classList.toggle('desc', state.sortDir === 'desc');
       renderCardsView();
+    });
+
+    // エディタ：メイン / サブ区分切替ボタン
+    document.querySelectorAll('.cat-seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        setEditorCategory(btn.dataset.category);
+      });
+    });
+
+    // 画面がバックグラウンドに切り替わったら「その他（サブ）」も自動で折りたたむ
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden' && state.subExpanded) {
+        collapseSubGroup();
+        renderCurrentView();
+      }
     });
 
     // お気に入りサブタブ
@@ -1592,13 +1825,33 @@
     });
     bindById('btn-drive-connect', 'click', handleDriveConnect);
     bindById('btn-drive-sync-now', 'click', () => runDriveSync(false));
-    bindById('btn-drive-disconnect', 'click', () => {
+    bindById('btn-drive-disconnect', 'click', async () => {
       window.MeishiDrive.disconnect();
+      if (isDriveOnlyMode()) {
+        // Drive専用モード時は連携解除でメモリ上の名刺も消去して携帯に何も残さない
+        state.allCards = [];
+        state.cards = [];
+        state.imageCache.clear();
+        state.dirtyImageKeys.clear();
+        state.selectedCardId = null;
+        renderDesktopEmptyDetail();
+        await loadCards();
+      }
       updateDriveUI();
       showToast('Google Driveとの連携を解除しました');
     });
     bindById('toggle-auto-sync', 'change', (e) => {
       window.MeishiDB.saveSettings({ autoSyncDrive: e.target.checked });
+    });
+    bindById('toggle-drive-only-mode', 'change', (e) => {
+      window.MeishiDB.saveSettings({ driveOnlyMode: e.target.checked });
+      updateStorageStats();
+      showToast(
+        e.target.checked
+          ? 'Google Driveのみ保存モードをONにしました（送信完了後に携帯データを自動消去します）'
+          : 'Google Driveのみ保存モードをOFFにしました（端末内にもキャッシュ保持します）',
+        'success'
+      );
     });
 
     // 設定画面：OCR & カメラ方式

@@ -16,6 +16,7 @@ window.MeishiDrive = (function () {
   let rootFolderId = null;
   let imagesFolderId = null;
   let isSyncing = false;
+  let remoteImageByNameCache = new Map();
 
   function isConnected() {
     return Boolean(accessToken && Date.now() < tokenExpiresAt - 15000);
@@ -31,6 +32,7 @@ window.MeishiDrive = (function () {
     tokenExpiresAt = 0;
     rootFolderId = null;
     imagesFolderId = null;
+    remoteImageByNameCache.clear();
     window.MeishiDB.saveSettings({ driveUserEmail: '' });
   }
 
@@ -184,9 +186,56 @@ window.MeishiDrive = (function () {
   }
 
   /**
-   * Google Drive との双方向同期（メタデータマージ＋画像差分アップロード/ダウンロード）
+   * Google Drive 上の名刺画像を端末ストレージへ保存せずメモリ上へ直接取得
    */
-  async function syncAll(onProgress) {
+  async function fetchImageToMemory(cardId, side = 'front') {
+    if (!isConnected()) return null;
+    try {
+      const { imagesFolderId: imgFolderId } = await ensureAppFolders();
+      const encName = `${cardId}_${side}.enc`;
+      const jpgName = `${cardId}_${side}.jpg`;
+
+      let remoteEnc = remoteImageByNameCache.get(encName);
+      let remoteJpg = remoteImageByNameCache.get(jpgName);
+
+      if (!remoteEnc && !remoteJpg) {
+        const found = await findFile(
+          `(name='${encName}' or name='${jpgName}') and '${imgFolderId}' in parents and trashed=false`
+        );
+        found.forEach((f) => remoteImageByNameCache.set(f.name, f));
+        remoteEnc = remoteImageByNameCache.get(encName);
+        remoteJpg = remoteImageByNameCache.get(jpgName);
+      }
+
+      if (remoteEnc) {
+        const secCfg = window.MeishiSecurity ? window.MeishiSecurity.getConfig() : {};
+        const imgRes = await driveFetch(`https://www.googleapis.com/drive/v3/files/${remoteEnc.id}?alt=media`);
+        const envelope = await imgRes.json();
+        return await window.MeishiSecurity.decryptText(envelope, secCfg.driveEncryptPassphrase);
+      }
+      if (remoteJpg) {
+        const imgRes = await driveFetch(`https://www.googleapis.com/drive/v3/files/${remoteJpg.id}?alt=media`);
+        const blob = await imgRes.blob();
+        return await blobToDataUrl(blob);
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /**
+   * Google Drive との同期
+   * driveOnlyMode（デフォルトON）時:
+   *   メモリ＋ローカル未送信データ＋DriveデータをマージしてGoogle Driveへ保存完了後、
+   *   携帯端末内（IndexedDB）の名刺データと画像を自動で完全消去します。
+   */
+  async function syncAll(options = {}) {
+    const onProgress = typeof options === 'function' ? options : options.onProgress;
+    const memoryCards = (options && Array.isArray(options.memoryCards)) ? options.memoryCards : [];
+    const memoryImages = (options && options.memoryImages) ? options.memoryImages : null;
+    const dirtyImageKeys = (options && options.dirtyImageKeys) ? options.dirtyImageKeys : new Set();
+
     if (isSyncing) return { skipped: true };
     if (!isConnected()) {
       throw new Error('Google Driveに接続されていません');
@@ -197,6 +246,9 @@ window.MeishiDrive = (function () {
     try {
       report('Google Driveフォルダを確認中...');
       const { rootFolderId: rootId, imagesFolderId: imgFolderId } = await ensureAppFolders();
+
+      const settings = window.MeishiDB.getSettings();
+      const driveOnlyMode = settings.driveOnlyMode !== false;
 
       // 暗号化設定を確認
       const secCfg = window.MeishiSecurity ? window.MeishiSecurity.getConfig() : {};
@@ -235,40 +287,49 @@ window.MeishiDrive = (function () {
         ocrSettingsUpdated = true;
       }
 
-      // 2. ローカル名刺データと updatedAt ベースでスマートマージ
+      // 2. ローカル未送信データ＋メモリデータ＋Driveデータを updatedAt ベースでスマートマージ
       const localCards = await window.MeishiDB.getAllCards(true);
       const mergedMap = new Map();
 
-      localCards.forEach((c) => mergedMap.set(c.id, c));
-      let downloadedMeta = 0;
+      const mergeList = (arr) => {
+        arr.forEach((c) => {
+          if (!c || !c.id) return;
+          const existing = mergedMap.get(c.id);
+          if (!existing) {
+            mergedMap.set(c.id, c);
+          } else {
+            const et = new Date(existing.updatedAt || 0).getTime();
+            const ct = new Date(c.updatedAt || 0).getTime();
+            if (ct > et) mergedMap.set(c.id, c);
+          }
+        });
+      };
 
+      mergeList(localCards);
+      mergeList(memoryCards);
+      let downloadedMeta = 0;
       remoteCards.forEach((rc) => {
-        const lc = mergedMap.get(rc.id);
-        if (!lc) {
+        const cur = mergedMap.get(rc.id);
+        if (!cur || new Date(rc.updatedAt || 0).getTime() > new Date(cur.updatedAt || 0).getTime()) {
           mergedMap.set(rc.id, rc);
           downloadedMeta++;
-        } else {
-          const lt = new Date(lc.updatedAt || 0).getTime();
-          const rt = new Date(rc.updatedAt || 0).getTime();
-          if (rt > lt) {
-            mergedMap.set(rc.id, rc);
-            downloadedMeta++;
-          }
         }
       });
 
       const mergedCards = Array.from(mergedMap.values());
 
-      // マージ結果をローカルDBに反映
-      for (const card of mergedCards) {
-        await window.MeishiDB.saveCard(card, null);
+      // driveOnlyMode が OFF のときのみローカルDBへ書き戻す
+      if (!driveOnlyMode) {
+        for (const card of mergedCards) {
+          await window.MeishiDB.saveCard(card, null);
+        }
       }
 
-      // 3. 画像フォルダの一覧を取得して差分同期（暗号化ON時は .enc として完全暗号化保存）
+      // 3. 画像フォルダの一覧を取得して同期
       report('名刺画像を同期中...');
       const remoteImageFiles = await findFile(`'${imgFolderId}' in parents and trashed=false`);
-      const remoteImageByName = new Map();
-      remoteImageFiles.forEach((f) => remoteImageByName.set(f.name, f));
+      remoteImageByNameCache = new Map();
+      remoteImageFiles.forEach((f) => remoteImageByNameCache.set(f.name, f));
 
       let uploadedImages = 0;
       let downloadedImages = 0;
@@ -280,30 +341,48 @@ window.MeishiDrive = (function () {
           const hasFlag = side === 'front' ? card.hasFrontImage : card.hasBackImage;
           if (!hasFlag) continue;
 
-          const encName = `${card.id}_${side}.enc`;
-          const jpgName = `${card.id}_${side}.jpg`;
-          const localImg = await window.MeishiDB.getImage(card.id, side);
-          const remoteEnc = remoteImageByName.get(encName);
-          const remoteJpg = remoteImageByName.get(jpgName);
+          const key = `${card.id}_${side}`;
+          const encName = `${key}.enc`;
+          const jpgName = `${key}.jpg`;
 
-          if (localImg) {
-            if (useEncrypt && !remoteEnc) {
-              const envelope = await window.MeishiSecurity.encryptText(localImg, secCfg.driveEncryptPassphrase);
+          const memImg = memoryImages && memoryImages.get ? memoryImages.get(key) : null;
+          const dbImg = await window.MeishiDB.getImage(card.id, side);
+          const candidateImg = memImg || dbImg;
+
+          const remoteEnc = remoteImageByNameCache.get(encName);
+          const remoteJpg = remoteImageByNameCache.get(jpgName);
+          const isDirty = dirtyImageKeys && dirtyImageKeys.has(key);
+
+          if (candidateImg) {
+            if (useEncrypt && (!remoteEnc || isDirty)) {
+              const envelope = await window.MeishiSecurity.encryptText(candidateImg, secCfg.driveEncryptPassphrase);
               const blob = new Blob([JSON.stringify(envelope)], { type: 'application/json' });
-              await uploadMultipart(null, { name: encName, parents: [imgFolderId] }, blob, 'application/json');
+              const up = await uploadMultipart(
+                remoteEnc ? remoteEnc.id : null,
+                remoteEnc ? { name: encName } : { name: encName, parents: [imgFolderId] },
+                blob,
+                'application/json'
+              );
+              remoteImageByNameCache.set(encName, { id: up.id, name: encName });
               uploadedImages++;
-            } else if (!useEncrypt && !remoteJpg && !remoteEnc) {
-              const blob = dataUrlToBlob(localImg);
-              await uploadMultipart(null, { name: jpgName, parents: [imgFolderId] }, blob, blob.type || 'image/jpeg');
+            } else if (!useEncrypt && ((!remoteJpg && !remoteEnc) || isDirty)) {
+              const blob = dataUrlToBlob(candidateImg);
+              const up = await uploadMultipart(
+                remoteJpg ? remoteJpg.id : null,
+                remoteJpg ? { name: jpgName } : { name: jpgName, parents: [imgFolderId] },
+                blob,
+                blob.type || 'image/jpeg'
+              );
+              remoteImageByNameCache.set(jpgName, { id: up.id, name: jpgName });
               uploadedImages++;
             }
-          } else if (remoteEnc) {
+          } else if (!driveOnlyMode && remoteEnc) {
             const imgRes = await driveFetch(`https://www.googleapis.com/drive/v3/files/${remoteEnc.id}?alt=media`);
             const envelope = await imgRes.json();
             const dataUrl = await window.MeishiSecurity.decryptText(envelope, secCfg.driveEncryptPassphrase);
             await window.MeishiDB.saveImage(card.id, side, dataUrl);
             downloadedImages++;
-          } else if (remoteJpg) {
+          } else if (!driveOnlyMode && remoteJpg) {
             const imgRes = await driveFetch(`https://www.googleapis.com/drive/v3/files/${remoteJpg.id}?alt=media`);
             const blob = await imgRes.blob();
             const dataUrl = await blobToDataUrl(blob);
@@ -336,15 +415,27 @@ window.MeishiDrive = (function () {
 
       await uploadMultipart(remoteDataFile ? remoteDataFile.id : null, meta, jsonBlob, 'application/json');
 
+      // 5. Google Drive への送信がすべて成功したら、driveOnlyMode時は携帯内（IndexedDB）のデータを完全消去！
+      let localCleared = false;
+      if (driveOnlyMode) {
+        report('送信完了: 携帯内の名刺データを消去中...');
+        await window.MeishiDB.clearAllData();
+        localCleared = true;
+      }
+
       const now = new Date().toISOString();
       window.MeishiDB.saveSettings({ lastSyncAt: now });
 
+      const activeCards = mergedCards.filter((c) => !c.deletedAt);
       return {
-        totalCards: mergedCards.filter((c) => !c.deletedAt).length,
+        cards: activeCards,
+        allMergedCards: mergedCards,
+        totalCards: activeCards.length,
         downloadedMeta,
         uploadedImages,
         downloadedImages,
         ocrSettingsUpdated,
+        localCleared,
         syncedAt: now
       };
     } finally {
@@ -367,12 +458,11 @@ window.MeishiDrive = (function () {
     const localTs = new Date(local.settingsUpdatedAt || local.ocrSavedAt || 0).getTime();
     const remoteTs = new Date((remoteSynced && remoteSynced.updatedAt) || 0).getTime();
 
-    // リモートにキーがあり、ローカルが空 or リモートの方が新しい場合はリモートを採用して携帯/PCに反映
     if (remoteSynced && ((!localHasKey && remoteHasKey) || (remoteTs > localTs && remoteHasKey))) {
       const updatedAt = remoteSynced.updatedAt || new Date().toISOString();
       window.MeishiDB.saveSettings({
         geminiApiKey: (remoteSynced.geminiApiKey || '').trim(),
-        geminiModel: remoteSynced.geminiModel || local.geminiModel || 'gemini-2.5-flash',
+        geminiModel: remoteSynced.geminiModel || local.geminiModel || 'gemini-3.5-flash-lite',
         settingsUpdatedAt: updatedAt,
         ocrSavedAt: updatedAt
       });
@@ -380,19 +470,18 @@ window.MeishiDrive = (function () {
         appliedFromRemote: true,
         outbound: {
           geminiApiKey: (remoteSynced.geminiApiKey || '').trim(),
-          geminiModel: remoteSynced.geminiModel || 'gemini-2.5-flash',
+          geminiModel: remoteSynced.geminiModel || 'gemini-3.5-flash-lite',
           updatedAt
         }
       };
     }
 
-    // ローカルにキーがあれば（リモートが空 or ローカルの方が新しい）リモートへ反映
     if (localHasKey) {
       return {
         appliedFromRemote: false,
         outbound: {
           geminiApiKey: local.geminiApiKey.trim(),
-          geminiModel: local.geminiModel || 'gemini-2.5-flash',
+          geminiModel: local.geminiModel || 'gemini-3.5-flash-lite',
           updatedAt: local.settingsUpdatedAt || local.ocrSavedAt || new Date().toISOString()
         }
       };
@@ -406,6 +495,13 @@ window.MeishiDrive = (function () {
     connect,
     disconnect,
     syncAll,
-    _test: { mergeSyncedOcrSettings }
+    fetchImageToMemory,
+    _test: {
+      mergeSyncedOcrSettings,
+      setMockConnected(token) {
+        accessToken = token;
+        tokenExpiresAt = token ? Date.now() + 3600 * 1000 : 0;
+      }
+    }
   };
 })();

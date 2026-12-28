@@ -85,6 +85,45 @@ window.MeishiKana = (function () {
   }
 
   /**
+   * 名刺を「メイン」と「サブ」に分離する
+   */
+  function splitMainAndSub(cards) {
+    const mainCards = [];
+    const subCards = [];
+    (cards || []).forEach((c) => {
+      if (c && c.category === 'sub') subCards.push(c);
+      else mainCards.push(c);
+    });
+    return { mainCards, subCards };
+  }
+
+  /**
+   * グループ化せず指定ソート順で配列を並び替える（その他サブ展開時の並び替え用）
+   */
+  function sortCardsFlat(cards, sortBy, sortDir) {
+    const dir = sortDir === 'desc' ? -1 : 1;
+    const list = (cards || []).slice();
+    if (sortBy === 'capturedAt') {
+      list.sort((a, b) => {
+        const ta = new Date(a.capturedAt || a.createdAt || 0).getTime();
+        const tb = new Date(b.capturedAt || b.createdAt || 0).getTime();
+        return (ta - tb) * dir;
+      });
+      return list;
+    }
+    list.sort((a, b) => {
+      const infoA = sortBy === 'company' ? getCompanySortInfo(a) : getNameSortInfo(a);
+      const infoB = sortBy === 'company' ? getCompanySortInfo(b) : getNameSortInfo(b);
+      const gDiff = (KANA_GROUP_ORDER[infoA.group] - KANA_GROUP_ORDER[infoB.group]) * dir;
+      if (gDiff !== 0) return gDiff;
+      const cmp = infoA.key.localeCompare(infoB.key, 'ja', { numeric: true }) * dir;
+      if (cmp !== 0) return cmp;
+      return getNameSortInfo(a).key.localeCompare(getNameSortInfo(b).key, 'ja', { numeric: true });
+    });
+    return list;
+  }
+
+  /**
    * 名刺リストを並び替え＋グループ化
    * @param {Array} cards
    * @param {'name'|'company'|'capturedAt'} sortBy
@@ -248,6 +287,8 @@ window.MeishiKana = (function () {
     getKanaGroup,
     getNameSortInfo,
     getCompanySortInfo,
+    splitMainAndSub,
+    sortCardsFlat,
     sortAndGroupCards,
     groupByCompany,
     formatDateTime,
