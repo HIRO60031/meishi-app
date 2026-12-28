@@ -1,0 +1,11 @@
+# 個人情報・バックアップファイルの誤コミット防止
+*.csv
+*.vcf
+*backup*.json
+*.enc
+
+# OS・エディタ一時ファイル
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/

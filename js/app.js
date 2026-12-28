@@ -1635,12 +1635,28 @@
       document.getElementById('btn-install-pwa').classList.remove('hidden');
     });
 
-    document.getElementById('btn-install-pwa').addEventListener('click', async () => {
+    bindById('btn-install-pwa', 'click', async () => {
       if (!state.deferredInstallPrompt) return;
       state.deferredInstallPrompt.prompt();
       await state.deferredInstallPrompt.userChoice;
       state.deferredInstallPrompt = null;
       document.getElementById('btn-install-pwa').classList.add('hidden');
+    });
+
+    bindById('btn-force-update-app', 'click', async () => {
+      showToast('最新版のキャッシュを確認・再読込しています...');
+      try {
+        if ('caches' in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((k) => caches.delete(k)));
+        }
+        if ('serviceWorker' in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map((r) => r.unregister()));
+        }
+      } catch (_) {}
+      const sep = location.search ? '&' : '?';
+      location.replace(location.pathname + location.search + sep + 'refresh=' + Date.now());
     });
 
     // ウィンドウリサイズ対応（モバイル↔デスクトップ2ペイン）
@@ -1660,6 +1676,12 @@
       'serviceWorker' in navigator &&
       (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')
     ) {
+      let reloadedForSw = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (reloadedForSw) return;
+        reloadedForSw = true;
+        location.reload();
+      });
       navigator.serviceWorker
         .register('./sw.js')
         .then((reg) => {
