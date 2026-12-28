@@ -942,10 +942,6 @@
       fill('field-address', extracted.address);
       fill('field-website', extracted.website);
 
-      if (extracted.otherNotes && !document.getElementById('field-initialMemo').value.trim()) {
-        document.getElementById('field-initialMemo').value = extracted.otherNotes;
-      }
-
       showToast('高性能OCRで名刺情報を自動入力しました！内容を確認して保存してください', 'success');
     } catch (err) {
       showToast(err.message || 'OCR読み取りに失敗しました', 'error');

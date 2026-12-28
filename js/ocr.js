@@ -209,8 +209,7 @@ window.MeishiOCR = (function () {
     '4. 電話番号のうち 090 / 080 / 070 等は mobile、固定電話・代表番号は phone、FAX は fax に振り分けること。',
     '5. 郵便番号は "〒" を除いた形式（例: "100-0001"）にすること。',
     '6. 住所は都道府県からビル名・階数まで正確に結合すること。',
-    '7. 資格・SNSアカウント・複数拠点・事業内容など名刺に記載された補足情報があれば otherNotes に簡潔にまとめること。',
-    '8. 出力は純粋なJSONオブジェクトのみとし、Markdownのコードブロック記号は含めないこと。',
+    '7. 出力は純粋なJSONオブジェクトのみとし、Markdownのコードブロック記号は含めないこと。',
     '',
     '出力JSONキー:',
     '{',
@@ -226,8 +225,7 @@ window.MeishiOCR = (function () {
     '  "fax": "",',
     '  "postalCode": "",',
     '  "address": "",',
-    '  "website": "",',
-    '  "otherNotes": ""',
+    '  "website": ""',
     '}'
   ].join('\n');
 
@@ -320,7 +318,6 @@ window.MeishiOCR = (function () {
       postalCode: String(parsed.postalCode || '').replace(/^〒\s*/, '').trim(),
       address: String(parsed.address || '').trim(),
       website: String(parsed.website || '').trim(),
-      otherNotes: String(parsed.otherNotes || '').trim(),
       usedModel
     };
   }
