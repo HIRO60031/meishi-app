@@ -811,7 +811,9 @@
         if (settings.geminiApiKey) {
           await runEditorOCR();
         } else {
-          showToast('設定タブでGemini APIキーを登録すると自動OCRが有効になります（今は手入力で登録できます）');
+          // APIキー未設定時はローカル自動切り抜きを適用
+          await applyLocalAutoCropToEditor(false);
+          showToast('名刺を自動切り抜きしました（設定タブでGemini APIキーを登録すると自動OCRと向き補正も有効になります）');
         }
       }
     });
@@ -839,6 +841,8 @@
       cardId: isEdit ? card.id : null,
       frontImage: frontImg,
       backImage: backImg,
+      origFrontImage: frontImg,
+      origBackImage: backImg,
       activeSide: 'front',
       existingMemos: isEdit ? (card.memos || []).slice() : [],
       existingStarred: isEdit ? Boolean(card.starred) : false,
@@ -885,32 +889,61 @@
     const imgEl = document.getElementById('editor-preview-img');
     const noImgEl = document.getElementById('editor-no-img');
     const removeBtn = document.getElementById('btn-editor-remove-img');
+    const rotateBtn = document.getElementById('btn-editor-rotate');
+    const autocropBtn = document.getElementById('btn-editor-autocrop');
+    const restoreBtn = document.getElementById('btn-editor-restore-orig');
     const ocrBtn = document.getElementById('btn-run-ocr');
 
     document.querySelectorAll('.img-tab').forEach((t) => {
       t.classList.toggle('active', t.dataset.side === state.editor.activeSide);
     });
 
-    const current =
-      state.editor.activeSide === 'front' ? state.editor.frontImage : state.editor.backImage;
+    const isFront = state.editor.activeSide === 'front';
+    const current = isFront ? state.editor.frontImage : state.editor.backImage;
+    const orig = isFront ? state.editor.origFrontImage : state.editor.origBackImage;
 
     if (current) {
       imgEl.src = current;
       imgEl.classList.remove('hidden');
       noImgEl.classList.add('hidden');
       removeBtn.classList.remove('hidden');
+      if (rotateBtn) rotateBtn.classList.remove('hidden');
+      if (autocropBtn) autocropBtn.classList.remove('hidden');
+      if (restoreBtn) restoreBtn.classList.toggle('hidden', !orig || orig === current);
     } else {
       imgEl.classList.add('hidden');
       noImgEl.classList.remove('hidden');
       removeBtn.classList.add('hidden');
+      if (rotateBtn) rotateBtn.classList.add('hidden');
+      if (autocropBtn) autocropBtn.classList.add('hidden');
+      if (restoreBtn) restoreBtn.classList.add('hidden');
     }
 
     ocrBtn.disabled = !(state.editor.frontImage || state.editor.backImage);
   }
 
+  async function applyLocalAutoCropToEditor(onlyActiveSide = true) {
+    if (!window.MeishiCropper) return false;
+    let anyChanged = false;
+    const sides = onlyActiveSide ? [state.editor.activeSide] : ['front', 'back'];
+    for (const side of sides) {
+      const img = side === 'front' ? state.editor.frontImage : state.editor.backImage;
+      if (!img) continue;
+      const res = await window.MeishiCropper.autoDetectAndCropLocal(img);
+      if (res.changed) {
+        if (side === 'front') state.editor.frontImage = res.dataUrl;
+        else state.editor.backImage = res.dataUrl;
+        anyChanged = true;
+      }
+    }
+    if (anyChanged) updateEditorImagePreview();
+    return anyChanged;
+  }
+
   async function runEditorOCR() {
-    const { frontImage, backImage } = state.editor;
-    if (!frontImage && !backImage) {
+    const srcFront = state.editor.origFrontImage || state.editor.frontImage;
+    const srcBack = state.editor.origBackImage || state.editor.backImage;
+    if (!srcFront && !srcBack) {
       showToast('先に名刺画像を撮影または選択してください', 'error');
       return;
     }
@@ -922,7 +955,7 @@
 
     try {
       const settings = window.MeishiDB.getSettings();
-      const extracted = await window.MeishiOCR.extractCardInfo(frontImage, backImage, settings);
+      const extracted = await window.MeishiOCR.extractCardInfo(srcFront, srcBack, settings);
 
       const fill = (id, val) => {
         if (val) document.getElementById(id).value = val;
@@ -942,7 +975,44 @@
       fill('field-address', extracted.address);
       fill('field-website', extracted.website);
 
-      showToast('高性能OCRで名刺情報を自動入力しました！内容を確認して保存してください', 'success');
+      // 名刺の自動検出・余白切り取り・向き自動補正（表・裏それぞれ適用）
+      let imageAdjusted = false;
+      if (window.MeishiCropper) {
+        if (srcFront) {
+          let frontRes = extracted.frontTransform
+            ? await window.MeishiCropper.cropAndOrientImage(srcFront, extracted.frontTransform)
+            : { dataUrl: srcFront, changed: false, cropped: false };
+          if (!frontRes.cropped) {
+            const localRes = await window.MeishiCropper.autoDetectAndCropLocal(frontRes.dataUrl);
+            if (localRes.changed) frontRes = { dataUrl: localRes.dataUrl, changed: true };
+          }
+          if (frontRes.changed) {
+            state.editor.frontImage = frontRes.dataUrl;
+            imageAdjusted = true;
+          }
+        }
+        if (srcBack) {
+          let backRes = extracted.backTransform
+            ? await window.MeishiCropper.cropAndOrientImage(srcBack, extracted.backTransform)
+            : { dataUrl: srcBack, changed: false, cropped: false };
+          if (!backRes.cropped) {
+            const localRes = await window.MeishiCropper.autoDetectAndCropLocal(backRes.dataUrl);
+            if (localRes.changed) backRes = { dataUrl: localRes.dataUrl, changed: true };
+          }
+          if (backRes.changed) {
+            state.editor.backImage = backRes.dataUrl;
+            imageAdjusted = true;
+          }
+        }
+        if (imageAdjusted) updateEditorImagePreview();
+      }
+
+      showToast(
+        imageAdjusted
+          ? '名刺を自動切り抜き・向き補正し、文字情報を入力しました！'
+          : '高性能OCRで名刺情報を自動入力しました！内容を確認して保存してください',
+        'success'
+      );
     } catch (err) {
       showToast(err.message || 'OCR読み取りに失敗しました', 'error');
     } finally {
@@ -1361,8 +1431,14 @@
         initialBack: state.editor.backImage,
         startSide: state.editor.activeSide,
         onComplete: (res) => {
-          state.editor.frontImage = res.front;
-          state.editor.backImage = res.back;
+          if (res.front !== state.editor.frontImage) {
+            state.editor.frontImage = res.front;
+            state.editor.origFrontImage = res.front;
+          }
+          if (res.back !== state.editor.backImage) {
+            state.editor.backImage = res.back;
+            state.editor.origBackImage = res.back;
+          }
           updateEditorImagePreview();
         }
       });
@@ -1377,14 +1453,49 @@
       const file = e.target.files && e.target.files[0];
       if (!file) return;
       const opt = await window.MeishiCamera.optimizeImageFile(file);
-      if (state.editor.activeSide === 'front') state.editor.frontImage = opt;
-      else state.editor.backImage = opt;
+      if (state.editor.activeSide === 'front') {
+        state.editor.frontImage = opt;
+        state.editor.origFrontImage = opt;
+      } else {
+        state.editor.backImage = opt;
+        state.editor.origBackImage = opt;
+      }
       updateEditorImagePreview();
     });
 
+    bindById('btn-editor-rotate', 'click', async () => {
+      const isFront = state.editor.activeSide === 'front';
+      const cur = isFront ? state.editor.frontImage : state.editor.backImage;
+      if (!cur || !window.MeishiCropper) return;
+      const res = await window.MeishiCropper.rotateImage(cur, 90);
+      if (res.changed) {
+        if (isFront) state.editor.frontImage = res.dataUrl;
+        else state.editor.backImage = res.dataUrl;
+        updateEditorImagePreview();
+      }
+    });
+
+    bindById('btn-editor-autocrop', 'click', async () => {
+      const changed = await applyLocalAutoCropToEditor(true);
+      showToast(changed ? '名刺の余白を切り抜きました' : '切り抜く余白は検出されませんでした', changed ? 'success' : 'info');
+    });
+
+    bindById('btn-editor-restore-orig', 'click', () => {
+      const isFront = state.editor.activeSide === 'front';
+      if (isFront && state.editor.origFrontImage) state.editor.frontImage = state.editor.origFrontImage;
+      if (!isFront && state.editor.origBackImage) state.editor.backImage = state.editor.origBackImage;
+      updateEditorImagePreview();
+      showToast('元の画像に戻しました');
+    });
+
     document.getElementById('btn-editor-remove-img').addEventListener('click', () => {
-      if (state.editor.activeSide === 'front') state.editor.frontImage = null;
-      else state.editor.backImage = null;
+      if (state.editor.activeSide === 'front') {
+        state.editor.frontImage = null;
+        state.editor.origFrontImage = null;
+      } else {
+        state.editor.backImage = null;
+        state.editor.origBackImage = null;
+      }
       updateEditorImagePreview();
     });
 

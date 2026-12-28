@@ -209,7 +209,10 @@ window.MeishiOCR = (function () {
     '4. 電話番号のうち 090 / 080 / 070 等は mobile、固定電話・代表番号は phone、FAX は fax に振り分けること。',
     '5. 郵便番号は "〒" を除いた形式（例: "100-0001"）にすること。',
     '6. 住所は都道府県からビル名・階数まで正確に結合すること。',
-    '7. 出力は純粋なJSONオブジェクトのみとし、Markdownのコードブロック記号は含めないこと。',
+    '7. 名刺の自動切り抜き・向き自動補正のため、各画像（表面は frontTransform、裏面がある場合は backTransform）について以下を必ず出力すること:',
+    '   - box: 回転前の元画像における名刺カード本体の外接矩形 [ymin, xmin, ymax, xmax]（0〜1000の整数正規化座標。机・背景・手は除外し名刺の縁ぴったりを囲むこと）。',
+    '   - rotation: 元画像の名刺の文字を正しく読める正立向きにするための時計回り回転角度（0, 90, 180, 270 のいずれか）。例: 横型名刺が縦長で写り文字が左に90度倒れていれば 90、右に90度倒れていれば 270、逆さまなら 180、すでに正立なら 0。',
+    '8. 出力は純粋なJSONオブジェクトのみとし、Markdownのコードブロック記号は含めないこと。',
     '',
     '出力JSONキー:',
     '{',
@@ -225,7 +228,9 @@ window.MeishiOCR = (function () {
     '  "fax": "",',
     '  "postalCode": "",',
     '  "address": "",',
-    '  "website": ""',
+    '  "website": "",',
+    '  "frontTransform": { "box": [0, 0, 1000, 1000], "rotation": 0 },',
+    '  "backTransform": null',
     '}'
   ].join('\n');
 
@@ -318,6 +323,8 @@ window.MeishiOCR = (function () {
       postalCode: String(parsed.postalCode || '').replace(/^〒\s*/, '').trim(),
       address: String(parsed.address || '').trim(),
       website: String(parsed.website || '').trim(),
+      frontTransform: parsed.frontTransform && typeof parsed.frontTransform === 'object' ? parsed.frontTransform : null,
+      backTransform: parsed.backTransform && typeof parsed.backTransform === 'object' ? parsed.backTransform : null,
       usedModel
     };
   }

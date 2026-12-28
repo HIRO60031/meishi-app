@@ -2368,3 +2368,7 @@ button {
   border-color: #FECACA;
   color: #991B1B;
 }
+
+.editor-image-actions {
+  flex-wrap: wrap;
+}
