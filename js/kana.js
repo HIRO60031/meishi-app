@@ -104,6 +104,34 @@ window.MeishiKana = (function () {
   function sortCardsFlat(cards, sortBy, sortDir) {
     const dir = sortDir === 'desc' ? -1 : 1;
     const list = (cards || []).slice();
+    if (sortBy === 'industry') {
+      const map = new Map();
+      list.forEach((card) => {
+        const ind = (card.industry || '').trim() || '系統未設定';
+        if (!map.has(ind)) map.set(ind, []);
+        map.get(ind).push(card);
+      });
+
+      const keys = Array.from(map.keys()).sort((a, b) => {
+        if (a === '系統未設定') return 1;
+        if (b === '系統未設定') return -1;
+        return a.localeCompare(b, 'ja') * dir;
+      });
+
+      return keys.map((label) => {
+        const groupCards = map.get(label).slice().sort((a, b) => {
+          const compDiff = getCompanySortInfo(a).key.localeCompare(getCompanySortInfo(b).key, 'ja', { numeric: true });
+          if (compDiff !== 0) return compDiff;
+          return getNameSortInfo(a).key.localeCompare(getNameSortInfo(b).key, 'ja', { numeric: true });
+        });
+        return {
+          id: `ind-${label}`,
+          label,
+          cards: groupCards
+        };
+      });
+    }
+
     if (sortBy === 'capturedAt') {
       list.sort((a, b) => {
         const ta = new Date(a.capturedAt || a.createdAt || 0).getTime();
@@ -134,6 +162,34 @@ window.MeishiKana = (function () {
   function sortAndGroupCards(cards, sortBy, sortDir) {
     const dir = sortDir === 'desc' ? -1 : 1;
     const list = cards.slice();
+
+    if (sortBy === 'industry') {
+      const map = new Map();
+      list.forEach((card) => {
+        const ind = (card.industry || '').trim() || '系統未設定';
+        if (!map.has(ind)) map.set(ind, []);
+        map.get(ind).push(card);
+      });
+
+      const keys = Array.from(map.keys()).sort((a, b) => {
+        if (a === '系統未設定') return 1;
+        if (b === '系統未設定') return -1;
+        return a.localeCompare(b, 'ja') * dir;
+      });
+
+      return keys.map((label) => {
+        const groupCards = map.get(label).slice().sort((a, b) => {
+          const compDiff = getCompanySortInfo(a).key.localeCompare(getCompanySortInfo(b).key, 'ja', { numeric: true });
+          if (compDiff !== 0) return compDiff;
+          return getNameSortInfo(a).key.localeCompare(getNameSortInfo(b).key, 'ja', { numeric: true });
+        });
+        return {
+          id: `ind-${label}`,
+          label,
+          cards: groupCards
+        };
+      });
+    }
 
     if (sortBy === 'capturedAt') {
       list.sort((a, b) => {
@@ -210,6 +266,7 @@ window.MeishiKana = (function () {
         companyMap.set(key, {
           name: companyName,
           kana: card.companyKana || '',
+          industry: card.industry || '',
           sortKey: sortInfo.key,
           group: companyName === '会社未設定' ? '#' : sortInfo.group,
           cards: []
@@ -217,6 +274,7 @@ window.MeishiKana = (function () {
       }
       const entry = companyMap.get(key);
       if (!entry.kana && card.companyKana) entry.kana = card.companyKana;
+      if (!entry.industry && card.industry) entry.industry = card.industry;
       entry.cards.push(card);
     });
 

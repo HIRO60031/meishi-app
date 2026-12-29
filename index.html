@@ -11,7 +11,7 @@
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" href="./icons/icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="./icons/icon.svg" />
-  <link rel="stylesheet" href="./css/styles.css?v=1.11.0" />
+  <link rel="stylesheet" href="./css/styles.css?v=1.12.0" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -22,7 +22,7 @@
           <img src="./icons/icon.svg" alt="" class="brand-icon" />
           <div class="brand-text">
             <h1 class="brand-title">MeishiHub</h1>
-            <span class="version-pill">v1.11.0</span>
+            <span class="version-pill">v1.12.0</span>
             <span id="card-count-badge" class="count-pill">0枚</span>
           </div>
         </div>
@@ -59,7 +59,7 @@
             <circle cx="11" cy="11" r="8"/>
             <line x1="21" y1="21" x2="16.65" y2="16.65"/>
           </svg>
-          <input id="search-input" type="search" placeholder="氏名・ふりがな・会社・部署・メモ・電話で検索" autocomplete="off" />
+          <input id="search-input" type="search" placeholder="氏名・会社・系統(業種)・部署・メモ・電話で検索" autocomplete="off" />
           <button id="btn-search-clear" class="search-clear hidden" aria-label="検索をクリア">&times;</button>
         </div>
 
@@ -68,6 +68,7 @@
           <div class="sort-pills" role="tablist" aria-label="並び替え">
             <button class="sort-pill active" data-sort="name" role="tab" aria-selected="true">名前順 (あ〜)</button>
             <button class="sort-pill" data-sort="company" role="tab" aria-selected="false">会社名順 (あ〜)</button>
+            <button class="sort-pill" data-sort="industry" role="tab" aria-selected="false">系統別</button>
             <button class="sort-pill" data-sort="capturedAt" role="tab" aria-selected="false">取込日時順</button>
           </div>
           <button id="btn-sort-dir" class="sort-dir-btn" title="昇順・降順を切り替え" aria-label="昇順・降順を切り替え">
@@ -363,7 +364,7 @@
                 </div>
                 <div>
                   <h2>スマホのホーム画面に追加（PWA）</h2>
-                  <p class="settings-sub">アプリのようにフルスクリーンで素早く起動できます（現在 v1.11.0）</p>
+                  <p class="settings-sub">アプリのようにフルスクリーンで素早く起動できます（現在 v1.12.0）</p>
                 </div>
               </div>
               <button type="button" id="btn-install-pwa" class="btn btn-primary full-width hidden">この端末にアプリをインストール</button>
@@ -374,7 +375,7 @@
               </div>
             </div>
 
-            <div class="app-version-footer">MeishiHub バージョン v1.11.0</div>
+            <div class="app-version-footer">MeishiHub バージョン v1.12.0</div>
           </div>
         </section>
       </main>
@@ -665,6 +666,26 @@
             </div>
           </div>
 
+          <div class="form-group">
+            <label for="field-industry">会社系統・業種（AI自動読み取り・自由入力可）</label>
+            <input id="field-industry" type="text" list="industry-presets" placeholder="例: 製造・メーカー / 商社・卸売 / IT・ソフトウェア" autocomplete="off" />
+            <datalist id="industry-presets">
+              <option value="製造・メーカー"></option>
+              <option value="IT・ソフトウェア"></option>
+              <option value="商社・卸売"></option>
+              <option value="電気・設備・エンジニアリング"></option>
+              <option value="建設・不動産"></option>
+              <option value="物流・運輸"></option>
+              <option value="金融・保険"></option>
+              <option value="コンサル・士業"></option>
+              <option value="広告・メディア・デザイン"></option>
+              <option value="小売・飲食・サービス"></option>
+              <option value="医療・福祉・製薬"></option>
+              <option value="官公庁・団体・教育"></option>
+              <option value="その他"></option>
+            </datalist>
+          </div>
+
           <div class="form-grid-2">
             <div class="form-group">
               <label for="field-department">部署</label>
@@ -806,14 +827,14 @@
   <script async defer src="https://accounts.google.com/gsi/client"></script>
 
   <!-- アプリモジュール（file:// でも HTTP(S) でも動作する順序ロード） -->
-  <script src="./js/kana.js?v=1.11.0"></script>
-  <script src="./js/db.js?v=1.11.0"></script>
-  <script src="./js/security.js?v=1.11.0"></script>
-  <script src="./js/cropper.js?v=1.11.0"></script>
-  <script src="./js/camera.js?v=1.11.0"></script>
-  <script src="./js/ocr.js?v=1.11.0"></script>
-  <script src="./js/drive.js?v=1.11.0"></script>
-  <script src="./js/sample.js?v=1.11.0"></script>
-  <script src="./js/app.js?v=1.11.0"></script>
+  <script src="./js/kana.js?v=1.12.0"></script>
+  <script src="./js/db.js?v=1.12.0"></script>
+  <script src="./js/security.js?v=1.12.0"></script>
+  <script src="./js/cropper.js?v=1.12.0"></script>
+  <script src="./js/camera.js?v=1.12.0"></script>
+  <script src="./js/ocr.js?v=1.12.0"></script>
+  <script src="./js/drive.js?v=1.12.0"></script>
+  <script src="./js/sample.js?v=1.12.0"></script>
+  <script src="./js/app.js?v=1.12.0"></script>
 </body>
 </html>

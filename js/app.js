@@ -240,6 +240,7 @@
           card.nameKana,
           card.company,
           card.companyKana,
+          card.industry,
           card.department,
           card.title,
           card.email,
@@ -344,6 +345,7 @@
           <div class="card-company">${escapeHtml(card.company || '会社未設定')}</div>
           ${roleText ? `<div class="card-role">${escapeHtml(roleText)}</div>` : ''}
           <div class="card-meta-line">
+            ${card.industry ? `<span class="meta-badge industry-badge">🏢 ${escapeHtml(card.industry)}</span>` : ''}
             ${card.isCurrentRep === false ? '<span class="meta-badge former-badge">旧担当</span>' : ''}
             ${card.category === 'sub' ? '<span class="meta-badge sub-badge">サブ</span>' : ''}
             <span class="meta-badge">🕒 ${escapeHtml(capturedShort)}</span>
@@ -515,6 +517,7 @@
                       <div style="min-width:0">
                         <div class="company-title">${escapeHtml(comp.name)}</div>
                         ${comp.kana ? `<div class="company-kana-sub">${escapeHtml(comp.kana)}</div>` : ''}
+                        ${comp.industry ? `<span class="company-industry-tag">${escapeHtml(comp.industry)}</span>` : ''}
                       </div>
                     </div>
                     <span class="company-count-badge">${escapeHtml(countLabel)} ${compExpanded ? '▾' : '▸'}</span>
@@ -835,6 +838,7 @@
           <div class="detail-company-block">
             <div class="detail-company">${escapeHtml(card.company || '会社未設定')}</div>
             ${card.companyKana ? `<div class="detail-kana">${escapeHtml(card.companyKana)}</div>` : ''}
+            ${card.industry ? `<span class="company-industry-tag" style="margin-top:4px">🏢 ${escapeHtml(card.industry)}</span>` : ''}
             ${roleStr ? `<div class="detail-dept-title">${escapeHtml(roleStr)}</div>` : ''}
           </div>
           <div class="detail-captured-badge">
@@ -1168,6 +1172,7 @@
     setVal('field-nameKana', card ? card.nameKana : '');
     setVal('field-company', card ? card.company : '');
     setVal('field-companyKana', card ? card.companyKana : '');
+    setVal('field-industry', card ? card.industry : '');
     setVal('field-department', card ? card.department : '');
     setVal('field-title', card ? card.title : '');
     setVal('field-email', card ? card.email : '');
@@ -1275,6 +1280,7 @@
       fill('field-nameKana', extracted.nameKana);
       fill('field-company', extracted.company);
       fill('field-companyKana', extracted.companyKana);
+      fill('field-industry', extracted.industry);
       fill('field-department', extracted.department);
       fill('field-title', extracted.title);
       fill('field-email', extracted.email);
@@ -1371,6 +1377,7 @@
       nameKana: window.MeishiKana.normalizeToHiragana(getVal('field-nameKana')),
       company,
       companyKana: window.MeishiKana.normalizeToHiragana(getVal('field-companyKana')),
+      industry: getVal('field-industry'),
       department: getVal('field-department'),
       title: getVal('field-title'),
       email: getVal('field-email'),

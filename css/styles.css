@@ -2624,3 +2624,20 @@ button {
 .section-body {
   padding-top: 2px;
 }
+
+/* ========== 会社系統・業種バッジ ========== */
+.meta-badge.industry-badge {
+  color: #0F766E;
+  background: #CCFBF1;
+}
+
+.company-industry-tag {
+  display: inline-block;
+  margin-top: 2px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #0F766E;
+  background: #CCFBF1;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
