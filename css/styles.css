@@ -2594,3 +2594,33 @@ button {
   color: #9A3412;
   background: #FFEDD5;
 }
+
+/* ========== 折りたたみ可能なセクションヘッダー ========== */
+.section-header-toggle {
+  width: 100%;
+  padding: 10px 12px;
+  margin: 0 0 6px;
+  background: var(--surface);
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  box-shadow: var(--shadow-xs);
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--primary-dark);
+  text-align: left;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.section-header-toggle:active {
+  background: var(--primary-soft);
+  border-color: var(--primary-border);
+}
+
+.section-header-toggle[aria-expanded="true"] {
+  background: var(--primary-soft);
+  border-color: var(--primary-border);
+}
+
+.section-body {
+  padding-top: 2px;
+}

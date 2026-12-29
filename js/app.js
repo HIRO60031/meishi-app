@@ -14,10 +14,11 @@
     searchQuery: '',
     activeTag: '',
     favMode: 'starred', // 'starred' | 'memos' | 'recent'
-    expandedSubGroups: new Set(), // 展開中のグループ内「その他（サブ）」キー集合（画面変更で全自動折りたたみ）
+    expandedSections: new Set(), // 展開中のセクション（五十音行・月別）キー集合（初期はすべて折りたたみ）
+    expandedCompanies: new Set(), // 展開中の会社カードキー集合（初期はすべて折りたたみ）
+    expandedSubGroups: new Set(), // 展開中のグループ内「その他（サブ）」キー集合（画面移動で全自動折りたたみ）
     selectedCardId: null,
     detailSide: 'front',
-    collapsedCompanies: new Set(),
     editor: {
       cardId: null,
       category: 'main',
@@ -86,7 +87,9 @@
     return window.MeishiDB.getSettings().driveOnlyMode !== false;
   }
 
-  function collapseSubGroup() {
+  function collapseAllLists() {
+    state.expandedSections.clear();
+    state.expandedCompanies.clear();
     state.expandedSubGroups.clear();
   }
 
@@ -287,7 +290,9 @@
 
   // ========== ビュー切り替え ==========
   function switchView(viewName) {
-    collapseSubGroup();
+    if (state.view !== viewName) {
+      collapseAllLists();
+    }
     state.view = viewName;
     document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
     const target = document.getElementById(`view-${viewName}`);
@@ -380,7 +385,7 @@
   }
 
   // ========== 五十音インデックスバー描画＆ジャンプ ==========
-  function renderKanaIndexBar(barEl, availableKeys, sectionPrefix, scrollContainer) {
+  function renderKanaIndexBar(barEl, availableKeys, sectionPrefix, scrollContainer, sectionKeyPrefix = '', rerenderFn = null) {
     if (!availableKeys) {
       barEl.classList.add('hidden');
       return;
@@ -395,7 +400,14 @@
       })
       .join('');
 
-    const jumpTo = (key) => {
+    const jumpTo = (key, autoExpand = false) => {
+      if (autoExpand && sectionKeyPrefix && availableKeys.has(key)) {
+        const secKey = `${sectionKeyPrefix}${sectionPrefix}${key}`;
+        if (!state.expandedSections.has(secKey)) {
+          state.expandedSections.add(secKey);
+          if (rerenderFn) rerenderFn();
+        }
+      }
       const target = document.getElementById(`${sectionPrefix}${key}`);
       if (target) {
         target.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -403,7 +415,7 @@
     };
 
     barEl.querySelectorAll('.kana-index-btn').forEach((btn) => {
-      btn.addEventListener('click', () => jumpTo(btn.dataset.key));
+      btn.addEventListener('click', () => jumpTo(btn.dataset.key, true));
     });
 
     // スマホでの指スライドジャンプ対応
@@ -411,7 +423,7 @@
       const touch = e.touches[0];
       const el = document.elementFromPoint(touch.clientX, touch.clientY);
       if (el && el.classList.contains('kana-index-btn')) {
-        jumpTo(el.dataset.key);
+        jumpTo(el.dataset.key, false);
       }
     };
   }
@@ -457,22 +469,37 @@
     });
   }
 
-  // ========== 会社カード共通HTML生成（メインの下に同社のサブを折りたたみ格納） ==========
-  function buildCompanySectionsHtml(sections, idPrefix = 'comp-kana-') {
+  function bindSectionToggleEvents(container, rerenderFn) {
+    container.querySelectorAll('[data-section-toggle]').forEach((hdr) => {
+      hdr.addEventListener('click', () => {
+        const key = hdr.dataset.sectionToggle;
+        if (state.expandedSections.has(key)) state.expandedSections.delete(key);
+        else state.expandedSections.add(key);
+        rerenderFn();
+      });
+    });
+  }
+
+  // ========== 会社カード共通HTML生成（セクション＆会社カードともに初期折りたたみ） ==========
+  function buildCompanySectionsHtml(sections, idPrefix = 'comp-kana-', sectionScope = 'compTab:') {
     return sections
-      .map(
-        (sec) => `
-        <div class="section-group" id="${escapeHtml(idPrefix + sec.indexKey)}">
-          <div class="section-header">
+      .map((sec) => {
+        const domId = idPrefix + sec.indexKey;
+        const secKey = sectionScope + domId;
+        const secExpanded = state.expandedSections.has(secKey);
+        return `
+        <div class="section-group" id="${escapeHtml(domId)}">
+          <button type="button" class="section-header section-header-toggle" data-section-toggle="${escapeHtml(secKey)}" aria-expanded="${secExpanded}">
             <span>${escapeHtml(sec.label)}</span>
-            <span class="section-count">${sec.companies.length}社</span>
-          </div>
+            <span class="section-count">${sec.companies.length}社 ${secExpanded ? '▾' : '▸'}</span>
+          </button>
+          <div class="section-body ${secExpanded ? '' : 'hidden'}" data-section-body="${escapeHtml(secKey)}">
           ${sec.companies
             .map((comp) => {
               const color = window.MeishiKana.pickAvatarColor(comp.name);
               const initial = window.MeishiKana.stripCorporateTitle(comp.name).charAt(0) || '会';
-              const toggleKey = 'comp:' + comp.name;
-              const collapsed = state.collapsedCompanies.has(toggleKey);
+              const toggleKey = sectionScope + 'comp:' + comp.name;
+              const compExpanded = state.expandedCompanies.has(toggleKey);
               const { mainCards, subCards } = window.MeishiKana.splitMainAndSub(comp.cards);
               const countLabel =
                 subCards.length > 0
@@ -482,7 +509,7 @@
                   : `${mainCards.length}名`;
               return `
                 <div class="company-card" data-company-name="${escapeHtml(comp.name)}">
-                  <div class="company-header" data-company-toggle="${escapeHtml(toggleKey)}">
+                  <div class="company-header" data-company-toggle="${escapeHtml(toggleKey)}" aria-expanded="${compExpanded}">
                     <div class="company-header-left">
                       <div class="company-icon-box" style="background:${color}">${escapeHtml(initial)}</div>
                       <div style="min-width:0">
@@ -490,19 +517,20 @@
                         ${comp.kana ? `<div class="company-kana-sub">${escapeHtml(comp.kana)}</div>` : ''}
                       </div>
                     </div>
-                    <span class="company-count-badge">${escapeHtml(countLabel)} ${collapsed ? '▸' : '▾'}</span>
+                    <span class="company-count-badge">${escapeHtml(countLabel)} ${compExpanded ? '▾' : '▸'}</span>
                   </div>
-                  <div class="company-members ${collapsed ? 'hidden' : ''}">
+                  <div class="company-members ${compExpanded ? '' : 'hidden'}">
                     ${mainCards.map(buildCardRowHtml).join('')}
-                    ${buildInlineSubToggleHtml('comp:' + comp.name, subCards)}
+                    ${buildInlineSubToggleHtml(sectionScope + 'comp:' + comp.name, subCards)}
                   </div>
                 </div>
               `;
             })
             .join('')}
+          </div>
         </div>
-      `
-      )
+      `;
+      })
       .join('');
   }
 
@@ -510,8 +538,8 @@
     container.querySelectorAll('[data-company-toggle]').forEach((hdr) => {
       hdr.addEventListener('click', () => {
         const key = hdr.dataset.companyToggle;
-        if (state.collapsedCompanies.has(key)) state.collapsedCompanies.delete(key);
-        else state.collapsedCompanies.add(key);
+        if (state.expandedCompanies.has(key)) state.expandedCompanies.delete(key);
+        else state.expandedCompanies.add(key);
         rerenderFn();
       });
     });
@@ -561,25 +589,27 @@
       return;
     }
 
-    // 会社名順（あ〜）：会社ごとのカードでまとめ、各社のメインの下に同社のサブを折りたたみ格納
+    // 会社名順（あ〜）：五十音セクション・会社カードともに初期折りたたみ
     if (state.sortBy === 'company') {
       const compSections = window.MeishiKana.groupByCompany(filtered, state.sortDir);
       container.classList.remove('no-index');
-      container.innerHTML = buildCompanySectionsHtml(compSections, 'kana-');
+      container.innerHTML = buildCompanySectionsHtml(compSections, 'kana-', 'cards-company:');
+      bindSectionToggleEvents(container, renderCardsView);
       bindCompanyToggleEvents(container, renderCardsView);
       bindCardRowEvents(container);
       bindInlineSubEvents(container, renderCardsView);
 
       const avail = new Set(compSections.map((s) => s.indexKey));
-      renderKanaIndexBar(indexBar, avail, 'kana-', document.getElementById('view-cards'));
+      renderKanaIndexBar(indexBar, avail, 'kana-', document.getElementById('view-cards'), 'cards-company:', renderCardsView);
       return;
     }
 
-    // 名前順（あ〜）または 取込日時順（月別）：各グループ内のメインの下にそのグループのサブを折りたたみ格納
+    // 名前順（あ〜）または 取込日時順（月別）：各セクション初期折りたたみ
     const groups = window.MeishiKana.sortAndGroupCards(filtered, state.sortBy, state.sortDir);
     const useKanaIndex = state.sortBy === 'name';
     container.classList.toggle('no-index', !useKanaIndex);
 
+    const scopePrefix = `cards-${state.sortBy}:`;
     container.innerHTML = groups
       .map((g) => {
         const { mainCards, subCards } = window.MeishiKana.splitMainAndSub(g.cards);
@@ -589,26 +619,31 @@
               ? `${mainCards.length}名 (+サブ${subCards.length})`
               : `サブ${subCards.length}名`
             : `${mainCards.length}名`;
+        const secKey = scopePrefix + g.id;
+        const secExpanded = state.expandedSections.has(secKey);
         const subKey = `${state.sortBy}:${g.id}`;
         return `
           <div class="section-group" id="${escapeHtml(g.id)}">
-            <div class="section-header">
+            <button type="button" class="section-header section-header-toggle" data-section-toggle="${escapeHtml(secKey)}" aria-expanded="${secExpanded}">
               <span>${escapeHtml(g.label)}</span>
-              <span class="section-count">${escapeHtml(countLabel)}</span>
+              <span class="section-count">${escapeHtml(countLabel)} ${secExpanded ? '▾' : '▸'}</span>
+            </button>
+            <div class="section-body ${secExpanded ? '' : 'hidden'}" data-section-body="${escapeHtml(secKey)}">
+              ${mainCards.map(buildCardRowHtml).join('')}
+              ${buildInlineSubToggleHtml(subKey, subCards)}
             </div>
-            ${mainCards.map(buildCardRowHtml).join('')}
-            ${buildInlineSubToggleHtml(subKey, subCards)}
           </div>
         `;
       })
       .join('');
 
+    bindSectionToggleEvents(container, renderCardsView);
     bindCardRowEvents(container);
     bindInlineSubEvents(container, renderCardsView);
 
     if (useKanaIndex) {
       const avail = new Set(groups.map((g) => g.indexKey));
-      renderKanaIndexBar(indexBar, avail, 'kana-', document.getElementById('view-cards'));
+      renderKanaIndexBar(indexBar, avail, 'kana-', document.getElementById('view-cards'), scopePrefix, renderCardsView);
     } else {
       indexBar.classList.add('hidden');
     }
@@ -632,14 +667,15 @@
     }
 
     const sections = window.MeishiKana.groupByCompany(filtered, 'asc');
-    container.innerHTML = buildCompanySectionsHtml(sections, 'comp-kana-');
+    container.innerHTML = buildCompanySectionsHtml(sections, 'comp-kana-', 'compTab:');
 
+    bindSectionToggleEvents(container, renderCompaniesView);
     bindCompanyToggleEvents(container, renderCompaniesView);
     bindCardRowEvents(container);
     bindInlineSubEvents(container, renderCompaniesView);
 
     const avail = new Set(sections.map((s) => s.indexKey));
-    renderKanaIndexBar(indexBar, avail, 'comp-kana-', document.getElementById('view-companies'));
+    renderKanaIndexBar(indexBar, avail, 'comp-kana-', document.getElementById('view-companies'), 'compTab:', renderCompaniesView);
   }
 
   // ========== 3. お気に入り・メモ・最近ビュー ==========
@@ -683,7 +719,7 @@
     const card = state.cards.find((c) => c.id === cardId);
     if (!card) return;
     if (!isDesktopLayout()) {
-      collapseSubGroup();
+      collapseAllLists();
     }
     state.selectedCardId = cardId;
     state.detailSide = 'front';
@@ -1034,6 +1070,8 @@
 
   // ========== スキャン → OCR → 登録フロー ==========
   function startScanFlow() {
+    collapseAllLists();
+    renderCurrentView();
     window.MeishiCamera.openSmart({
       onComplete: async (result) => {
         await openEditor(null, {
@@ -1083,7 +1121,8 @@
 
   // ========== エディタモーダル ==========
   async function openEditor(card = null, overrideMedia = null) {
-    collapseSubGroup();
+    collapseAllLists();
+    renderCurrentView();
     const isEdit = Boolean(card && card.id);
     document.getElementById('editor-title').textContent = isEdit ? '名刺を編集' : '名刺を登録';
 
@@ -1677,8 +1716,10 @@
     // 並び替えピル（名前順あ〜 / 会社名順あ〜 / 取込日時順）
     document.querySelectorAll('.sort-pill').forEach((pill) => {
       pill.addEventListener('click', () => {
-        collapseSubGroup();
         const nextSort = pill.dataset.sort;
+        if (state.sortBy !== nextSort) {
+          collapseAllLists();
+        }
         state.sortBy = nextSort;
         // 取り込み日時順はデフォルト降順（新しい順）、五十音は昇順（あ〜）
         state.sortDir = nextSort === 'capturedAt' ? 'desc' : 'asc';
@@ -1693,7 +1734,6 @@
     });
 
     document.getElementById('btn-sort-dir').addEventListener('click', () => {
-      collapseSubGroup();
       state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
       document.getElementById('btn-sort-dir').classList.toggle('desc', state.sortDir === 'desc');
       renderCardsView();
@@ -1709,10 +1749,13 @@
       setEditorCurrentRep(!state.editor.isCurrentRep);
     });
 
-    // 画面がバックグラウンドに切り替わったら「その他（サブ）」も自動で折りたたむ
+    // 画面がバックグラウンドに切り替わったら展開リストをすべて自動で折りたたむ
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden' && state.expandedSubGroups.size > 0) {
-        collapseSubGroup();
+      if (
+        document.visibilityState === 'hidden' &&
+        (state.expandedSections.size > 0 || state.expandedCompanies.size > 0 || state.expandedSubGroups.size > 0)
+      ) {
+        collapseAllLists();
         renderCurrentView();
       }
     });
