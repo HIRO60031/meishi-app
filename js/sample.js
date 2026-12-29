@@ -221,7 +221,7 @@ window.MeishiSample = (function () {
         name: '渡辺 翔太',
         nameKana: 'わたなべ しょうた',
         company: 'Skyline Robotics Inc.',
-        companyKana: 'すかいらいんろぼてぃくす',
+        companyKana: 'Skyline Robotics',
         department: 'Field Engineering',
         title: 'Senior Engineer',
         email: 'shota.w@skylinerobotics.example.com',
