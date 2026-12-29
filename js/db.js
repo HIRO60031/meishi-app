@@ -67,6 +67,7 @@ window.MeishiDB = (function () {
     const record = {
       id: card.id || generateId(),
       category: card.category === 'sub' ? 'sub' : 'main',
+      isCurrentRep: card.isCurrentRep !== false,
       name: (card.name || '').trim(),
       nameKana: (card.nameKana || '').trim(),
       company: (card.company || '').trim(),
@@ -424,7 +425,7 @@ window.MeishiDB = (function () {
 
   function buildCsv(cards) {
     const headers = [
-      '区分', '氏名', '氏名ふりがな', '会社名', '会社ふりがな', '部署', '役職',
+      '区分', '現担当', '氏名', '氏名ふりがな', '会社名', '会社ふりがな', '部署', '役職',
       'メール', '携帯電話', '固定電話', 'FAX', '郵便番号', '住所',
       'Webサイト', '交換場所', 'タグ', 'メモ', '取り込み日時', 'お気に入り'
     ];
@@ -440,6 +441,7 @@ window.MeishiDB = (function () {
       rows.push(
         [
           c.category === 'sub' ? 'サブ' : 'メイン',
+          c.isCurrentRep === false ? 'OFF(旧担当)' : 'ON(現担当)',
           c.name, c.nameKana, c.company, c.companyKana, c.department, c.title,
           c.email, c.mobile, c.phone, c.fax, c.postalCode, c.address,
           c.website, c.metAt, (c.tags || []).join(' '), memoText,

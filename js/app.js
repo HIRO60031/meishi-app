@@ -21,6 +21,7 @@
     editor: {
       cardId: null,
       category: 'main',
+      isCurrentRep: true,
       frontImage: null,
       backImage: null,
       origFrontImage: null,
@@ -338,6 +339,7 @@
           <div class="card-company">${escapeHtml(card.company || '会社未設定')}</div>
           ${roleText ? `<div class="card-role">${escapeHtml(roleText)}</div>` : ''}
           <div class="card-meta-line">
+            ${card.isCurrentRep === false ? '<span class="meta-badge former-badge">旧担当</span>' : ''}
             ${card.category === 'sub' ? '<span class="meta-badge sub-badge">サブ</span>' : ''}
             <span class="meta-badge">🕒 ${escapeHtml(capturedShort)}</span>
             ${memoCount > 0 ? `<span class="meta-badge memo">📝 メモ ${memoCount}</span>` : ''}
@@ -785,9 +787,14 @@
               <h2 class="detail-name">${escapeHtml(card.name || '（氏名未入力）')}</h2>
               ${card.nameKana ? `<div class="detail-kana">${escapeHtml(card.nameKana)}</div>` : ''}
             </div>
-            <button type="button" class="btn-ghost-sm" id="btn-detail-toggle-cat" title="メイン／サブを切り替え">
-              ${card.category === 'sub' ? 'サブ（その他）' : 'メイン'}
-            </button>
+            <div class="detail-status-pills">
+              <button type="button" class="btn-ghost-sm" id="btn-detail-toggle-cat" title="メイン／サブを切り替え">
+                ${card.category === 'sub' ? 'サブ' : 'メイン'}
+              </button>
+              <button type="button" class="btn-ghost-sm ${card.isCurrentRep === false ? 'rep-off' : 'rep-on'}" id="btn-detail-toggle-rep" title="現担当 ON/OFF を切り替え">
+                ${card.isCurrentRep === false ? '現担当 OFF' : '現担当 ON'}
+              </button>
+            </div>
           </div>
           <div class="detail-company-block">
             <div class="detail-company">${escapeHtml(card.company || '会社未設定')}</div>
@@ -891,7 +898,23 @@
         await persistCardMutation(
           updated,
           null,
-          nextCat === 'sub' ? '「サブ（その他）」へ移動しました' : '「メイン」へ移動しました'
+          nextCat === 'sub' ? '「サブ（その他）」へ移動しました' : '「メイン」に設定しました'
+        );
+      });
+    }
+
+    const btnRep = host.querySelector('#btn-detail-toggle-rep');
+    if (btnRep) {
+      btnRep.addEventListener('click', async () => {
+        const nextRep = card.isCurrentRep === false;
+        const updated = Object.assign({}, card, {
+          isCurrentRep: nextRep,
+          updatedAt: new Date().toISOString()
+        });
+        await persistCardMutation(
+          updated,
+          null,
+          nextRep ? '「現担当 ON」に変更しました' : '「現担当 OFF」にし、サブ欄へ移動しました'
         );
       });
     }
@@ -1035,11 +1058,27 @@
     state.editor.category = val;
     const hiddenEl = document.getElementById('field-category');
     if (hiddenEl) hiddenEl.value = val;
-    document.querySelectorAll('.cat-seg-btn').forEach((btn) => {
+    document.querySelectorAll('.cat-seg-btn[data-category]').forEach((btn) => {
       const active = btn.dataset.category === val;
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-pressed', String(active));
     });
+  }
+
+  function setEditorCurrentRep(isCurrent) {
+    const val = isCurrent !== false;
+    state.editor.isCurrentRep = val;
+    const hiddenEl = document.getElementById('field-isCurrentRep');
+    if (hiddenEl) hiddenEl.value = String(val);
+    const btn = document.getElementById('btn-toggle-current-rep');
+    const lbl = document.getElementById('label-current-rep');
+    const sub = document.getElementById('sub-current-rep');
+    if (btn) {
+      btn.classList.toggle('active', val);
+      btn.setAttribute('aria-pressed', String(val));
+    }
+    if (lbl) lbl.textContent = val ? '現担当 ON' : '現担当 OFF';
+    if (sub) sub.textContent = val ? 'OFFでサブ欄へ' : 'サブ欄へ移動';
   }
 
   // ========== エディタモーダル ==========
@@ -1062,10 +1101,12 @@
           : null;
 
     const initialCat = isEdit && card.category === 'sub' ? 'sub' : 'main';
+    const initialRep = isEdit ? card.isCurrentRep !== false : true;
 
     state.editor = {
       cardId: isEdit ? card.id : null,
       category: initialCat,
+      isCurrentRep: initialRep,
       frontImage: frontImg,
       backImage: backImg,
       origFrontImage: frontImg,
@@ -1077,6 +1118,7 @@
     };
 
     setEditorCategory(initialCat);
+    setEditorCurrentRep(initialRep);
 
     const setVal = (id, v) => {
       document.getElementById(id).value = v || '';
@@ -1279,11 +1321,13 @@
     const capturedInput = getVal('field-capturedAt');
     const capturedAt = capturedInput ? new Date(capturedInput).toISOString() : new Date().toISOString();
     const category = getVal('field-category') === 'sub' ? 'sub' : 'main';
+    const isCurrentRep = getVal('field-isCurrentRep') !== 'false';
 
     const now = new Date().toISOString();
     const cardPayload = {
       id: state.editor.cardId || undefined,
       category,
+      isCurrentRep,
       name,
       nameKana: window.MeishiKana.normalizeToHiragana(getVal('field-nameKana')),
       company,
@@ -1655,11 +1699,14 @@
       renderCardsView();
     });
 
-    // エディタ：メイン / サブ区分切替ボタン
-    document.querySelectorAll('.cat-seg-btn').forEach((btn) => {
+    // エディタ：メイン / サブ区分切替＆現担当ON/OFFボタン
+    document.querySelectorAll('.cat-seg-btn[data-category]').forEach((btn) => {
       btn.addEventListener('click', () => {
         setEditorCategory(btn.dataset.category);
       });
+    });
+    bindById('btn-toggle-current-rep', 'click', () => {
+      setEditorCurrentRep(!state.editor.isCurrentRep);
     });
 
     // 画面がバックグラウンドに切り替わったら「その他（サブ）」も自動で折りたたむ

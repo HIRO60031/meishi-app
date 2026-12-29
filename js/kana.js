@@ -85,13 +85,14 @@ window.MeishiKana = (function () {
   }
 
   /**
-   * 名刺を「メイン」と「サブ」に分離する
+   * 名刺を「メイン表示」と「サブ欄（その他）」に分離する
+   * ・区分がサブ、または「現担当」がOFFの名刺はメイン設定に関係なくサブ欄へ格納
    */
   function splitMainAndSub(cards) {
     const mainCards = [];
     const subCards = [];
     (cards || []).forEach((c) => {
-      if (c && c.category === 'sub') subCards.push(c);
+      if (c && (c.category === 'sub' || c.isCurrentRep === false)) subCards.push(c);
       else mainCards.push(c);
     });
     return { mainCards, subCards };

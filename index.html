@@ -11,7 +11,7 @@
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" href="./icons/icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="./icons/icon.svg" />
-  <link rel="stylesheet" href="./css/styles.css?v=1.9.2" />
+  <link rel="stylesheet" href="./css/styles.css?v=1.10.0" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -22,7 +22,7 @@
           <img src="./icons/icon.svg" alt="" class="brand-icon" />
           <div class="brand-text">
             <h1 class="brand-title">MeishiHub</h1>
-            <span class="version-pill">v1.9.2</span>
+            <span class="version-pill">v1.10.0</span>
             <span id="card-count-badge" class="count-pill">0枚</span>
           </div>
         </div>
@@ -363,7 +363,7 @@
                 </div>
                 <div>
                   <h2>スマホのホーム画面に追加（PWA）</h2>
-                  <p class="settings-sub">アプリのようにフルスクリーンで素早く起動できます（現在 v1.9.2）</p>
+                  <p class="settings-sub">アプリのようにフルスクリーンで素早く起動できます（現在 v1.10.0）</p>
                 </div>
               </div>
               <button type="button" id="btn-install-pwa" class="btn btn-primary full-width hidden">この端末にアプリをインストール</button>
@@ -374,7 +374,7 @@
               </div>
             </div>
 
-            <div class="app-version-footer">MeishiHub バージョン v1.9.2</div>
+            <div class="app-version-footer">MeishiHub バージョン v1.10.0</div>
           </div>
         </section>
       </main>
@@ -624,16 +624,21 @@
         <form id="card-form" class="card-form" novalidate>
           <input type="hidden" id="field-id" />
           <input type="hidden" id="field-category" value="main" />
+          <input type="hidden" id="field-isCurrentRep" value="true" />
 
-          <div class="form-section-title">登録区分</div>
-          <div class="category-segment" role="radiogroup" aria-label="登録区分">
+          <div class="form-section-title">登録区分・担当状況</div>
+          <div class="category-segment category-segment-3" role="group" aria-label="登録区分と現担当設定">
             <button type="button" class="cat-seg-btn active" data-category="main" aria-pressed="true">
               メイン
-              <span class="cat-seg-sub">通常の一覧に表示</span>
+              <span class="cat-seg-sub">通常表示</span>
             </button>
             <button type="button" class="cat-seg-btn" data-category="sub" aria-pressed="false">
               サブ
-              <span class="cat-seg-sub">「その他」に一括格納</span>
+              <span class="cat-seg-sub">その他格納</span>
+            </button>
+            <button type="button" id="btn-toggle-current-rep" class="cat-seg-btn cat-rep-btn active" aria-pressed="true">
+              <span id="label-current-rep">現担当 ON</span>
+              <span id="sub-current-rep" class="cat-seg-sub">OFFでサブ欄へ</span>
             </button>
           </div>
 
@@ -801,14 +806,14 @@
   <script async defer src="https://accounts.google.com/gsi/client"></script>
 
   <!-- アプリモジュール（file:// でも HTTP(S) でも動作する順序ロード） -->
-  <script src="./js/kana.js?v=1.9.2"></script>
-  <script src="./js/db.js?v=1.9.2"></script>
-  <script src="./js/security.js?v=1.9.2"></script>
-  <script src="./js/cropper.js?v=1.9.2"></script>
-  <script src="./js/camera.js?v=1.9.2"></script>
-  <script src="./js/ocr.js?v=1.9.2"></script>
-  <script src="./js/drive.js?v=1.9.2"></script>
-  <script src="./js/sample.js?v=1.9.2"></script>
-  <script src="./js/app.js?v=1.9.2"></script>
+  <script src="./js/kana.js?v=1.10.0"></script>
+  <script src="./js/db.js?v=1.10.0"></script>
+  <script src="./js/security.js?v=1.10.0"></script>
+  <script src="./js/cropper.js?v=1.10.0"></script>
+  <script src="./js/camera.js?v=1.10.0"></script>
+  <script src="./js/ocr.js?v=1.10.0"></script>
+  <script src="./js/drive.js?v=1.10.0"></script>
+  <script src="./js/sample.js?v=1.10.0"></script>
+  <script src="./js/app.js?v=1.10.0"></script>
 </body>
 </html>
