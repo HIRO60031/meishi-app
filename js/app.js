@@ -1374,7 +1374,7 @@
       category,
       isCurrentRep,
       name,
-      nameKana: window.MeishiKana.normalizeToHiragana(getVal('field-nameKana')),
+      nameKana: window.MeishiKana.romajiToHiragana(getVal('field-nameKana')),
       company,
       companyKana: window.MeishiKana.normalizeToHiragana(getVal('field-companyKana')),
       industry: getVal('field-industry'),

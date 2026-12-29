@@ -27,6 +27,131 @@ window.MeishiKana = (function () {
   }
 
   /**
+   * 氏名ふりがな用：ローマ字（ヘボン式・訓令式）が混入した場合にひらがなへ自動変換
+   * ※会社名ふりがな（英語そのまま保持）には使用しないこと
+   */
+  function romajiToHiragana(str) {
+    if (!str) return '';
+    // 先に全角英数→半角、カタカナ→ひらがな
+    const base = normalizeToHiragana(str);
+    if (!/[a-zA-Z]/.test(base)) return base;
+
+    const TABLE = {
+      // 3文字以上
+      ltsu: 'っ', xtsu: 'っ',
+      kya: 'きゃ', kyu: 'きゅ', kyo: 'きょ',
+      sha: 'しゃ', shu: 'しゅ', sho: 'しょ',
+      sya: 'しゃ', syu: 'しゅ', syo: 'しょ',
+      cha: 'ちゃ', chu: 'ちゅ', cho: 'ちょ',
+      tya: 'ちゃ', tyu: 'ちゅ', tyo: 'ちょ',
+      cya: 'ちゃ', cyu: 'ちゅ', cyo: 'ちょ',
+      nya: 'にゃ', nyu: 'にゅ', nyo: 'にょ',
+      hya: 'ひゃ', hyu: 'ひゅ', hyo: 'ひょ',
+      mya: 'みゃ', myu: 'みゅ', myo: 'みょ',
+      rya: 'りゃ', ryu: 'りゅ', ryo: 'りょ',
+      gya: 'ぎゃ', gyu: 'ぎゅ', gyo: 'ぎょ',
+      jya: 'じゃ', jyu: 'じゅ', jyo: 'じょ',
+      zya: 'じゃ', zyu: 'じゅ', zyo: 'じょ',
+      bya: 'びゃ', byu: 'びゅ', byo: 'びょ',
+      pya: 'ぴゃ', pyu: 'ぴゅ', pyo: 'ぴょ',
+      shi: 'し', chi: 'ち', tsu: 'つ',
+      dji: 'ぢ', dzu: 'づ',
+      // 2文字
+      ja: 'じゃ', ju: 'じゅ', jo: 'じょ',
+      ka: 'か', ki: 'き', ku: 'く', ke: 'け', ko: 'こ',
+      sa: 'さ', si: 'し', su: 'す', se: 'せ', so: 'そ',
+      ta: 'た', ti: 'ち', tu: 'つ', te: 'て', to: 'と',
+      na: 'な', ni: 'に', nu: 'ぬ', ne: 'ね', no: 'の',
+      ha: 'は', hi: 'ひ', fu: 'ふ', hu: 'ふ', he: 'へ', ho: 'ほ',
+      ma: 'ま', mi: 'み', mu: 'む', me: 'め', mo: 'も',
+      ya: 'や', yu: 'ゆ', yo: 'よ',
+      ra: 'ら', ri: 'り', ru: 'る', re: 'れ', ro: 'ろ',
+      wa: 'わ', wi: 'ゐ', we: 'ゑ', wo: 'を',
+      ga: 'が', gi: 'ぎ', gu: 'ぐ', ge: 'げ', go: 'ご',
+      za: 'ざ', ji: 'じ', zi: 'じ', zu: 'ず', ze: 'ぜ', zo: 'ぞ',
+      da: 'だ', di: 'ぢ', du: 'づ', de: 'で', do: 'ど',
+      ba: 'ば', bi: 'び', bu: 'ぶ', be: 'べ', bo: 'ぼ',
+      pa: 'ぱ', pi: 'ぴ', pu: 'ぷ', pe: 'ぺ', po: 'ぽ',
+      fa: 'ふぁ', fi: 'ふぃ', fe: 'ふぇ', fo: 'ふぉ',
+      va: 'ゔぁ', vi: 'ゔぃ', vu: 'ゔ', ve: 'ゔぇ', vo: 'ゔぉ',
+      nn: 'ん',
+      // 1文字
+      a: 'あ', i: 'い', u: 'う', e: 'え', o: 'お'
+    };
+
+    // 単語単位で変換（ハイフン区切り ken-ichi 等は区切り文字として扱う）
+    const s = base.toLowerCase();
+    let out = '';
+    let i = 0;
+    while (i < s.length) {
+      const ch = s[i];
+      if (!/[a-z'-]/.test(ch)) {
+        out += ch;
+        i++;
+        continue;
+      }
+      if (ch === '-' || ch === "'") {
+        i++;
+        continue;
+      }
+      // 撥音 n' / n-（例: ken-ichi -> けんいち, shin'ichi -> しんいち）
+      if (ch === 'n' && (s[i + 1] === "'" || s[i + 1] === '-')) {
+        out += 'ん';
+        i += 2;
+        continue;
+      }
+      // 長音表記 oh (例: ohno -> おおの, ohta -> おおた)
+      if (ch === 'o' && s[i + 1] === 'h' && !/[aiueoy]/.test(s[i + 2] || '')) {
+        out += 'おお';
+        i += 2;
+        continue;
+      }
+      // 促音 tch (例: hatcho -> はっちょう)
+      if (s.slice(i, i + 3) === 'tch') {
+        out += 'っ';
+        i++;
+        continue;
+      }
+      // 撥音 m + b/p/m (ヘボン式: jumpei -> じゅんぺい, namba -> なんば, homma -> ほんま)
+      if (ch === 'm' && /[bpm]/.test(s[i + 1] || '')) {
+        out += 'ん';
+        i++;
+        continue;
+      }
+      // 促音（同じ子音連続: tt, kk, ss, pp 等。n/a/i/u/e/o除く）
+      if (ch === s[i + 1] && /[bcdfghjklmpqrstvwxyz]/.test(ch)) {
+        out += 'っ';
+        i++;
+        continue;
+      }
+      // 4/3/2/1文字マッチ
+      let matched = false;
+      for (const len of [4, 3, 2, 1]) {
+        const sub = s.slice(i, i + len);
+        if (TABLE[sub]) {
+          out += TABLE[sub];
+          i += len;
+          matched = true;
+          break;
+        }
+      }
+      if (matched) continue;
+
+      // 単独の n（後ろが母音・yでない場合）は「ん」
+      if (ch === 'n' && !/[aiueoy]/.test(s[i + 1] || '')) {
+        out += 'ん';
+        i++;
+        continue;
+      }
+
+      // 変換できない記号等はそのまま
+      out += ch;
+      i++;
+    }
+    return out.replace(/\s+/g, ' ').trim();
+  }
+
+  /**
    * 法人格を取り除いた会社名・読みを返す（振り分け・ソート用）
    */
   function stripCorporateTitle(text) {
@@ -346,6 +471,7 @@ window.MeishiKana = (function () {
   return {
     KANA_GROUPS,
     normalizeToHiragana,
+    romajiToHiragana,
     stripCorporateTitle,
     getKanaGroup,
     getNameSortInfo,
