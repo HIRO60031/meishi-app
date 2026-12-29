@@ -14,7 +14,7 @@
     searchQuery: '',
     activeTag: '',
     favMode: 'starred', // 'starred' | 'memos' | 'recent'
-    subExpanded: false, // 「その他（サブ）」一括りの展開状態（画面変更で自動折りたたみ）
+    expandedSubGroups: new Set(), // 展開中のグループ内「その他（サブ）」キー集合（画面変更で全自動折りたたみ）
     selectedCardId: null,
     detailSide: 'front',
     collapsedCompanies: new Set(),
@@ -86,7 +86,7 @@
   }
 
   function collapseSubGroup() {
-    state.subExpanded = false;
+    state.expandedSubGroups.clear();
   }
 
   async function getCachedImage(cardId, side = 'front') {
@@ -414,15 +414,54 @@
     };
   }
 
-  // ========== 会社カード共通HTML生成 ==========
-  function buildCompanySectionsHtml(sections, isSubSection = false) {
-    const keyPrefix = isSubSection ? 'sub:' : 'main:';
-    const headerCls = isSubSection ? 'sub-group-header' : 'section-header';
+  // ========== グループ内インライン「その他（サブ）」折りたたみ ==========
+  function buildInlineSubToggleHtml(groupKey, subCards) {
+    if (!subCards || subCards.length === 0) return '';
+    const expanded = state.expandedSubGroups.has(groupKey);
+    return `
+      <div class="inline-sub-box" data-sub-box="${escapeHtml(groupKey)}">
+        <button type="button" class="inline-sub-header" data-sub-toggle="${escapeHtml(groupKey)}" aria-expanded="${expanded}">
+          <span class="sub-other-title">
+            <span>その他（サブ）</span>
+            <span class="sub-other-count">${subCards.length}名</span>
+          </span>
+          <span class="sub-other-toggle-pill">${expanded ? '▾ 折りたたむ' : '▸ 開く'}</span>
+        </button>
+        <div class="inline-sub-body ${expanded ? '' : 'hidden'}" data-sub-body="${escapeHtml(groupKey)}">
+          ${subCards.map(buildCardRowHtml).join('')}
+          <button type="button" class="sub-collapse-footer-btn" data-sub-collapse="${escapeHtml(groupKey)}">▲ 折りたたむ</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function bindInlineSubEvents(container, rerenderFn) {
+    container.querySelectorAll('[data-sub-toggle]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const key = btn.dataset.subToggle;
+        if (state.expandedSubGroups.has(key)) state.expandedSubGroups.delete(key);
+        else state.expandedSubGroups.add(key);
+        rerenderFn();
+      });
+    });
+    container.querySelectorAll('[data-sub-collapse]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const key = btn.dataset.subCollapse;
+        state.expandedSubGroups.delete(key);
+        rerenderFn();
+      });
+    });
+  }
+
+  // ========== 会社カード共通HTML生成（メインの下に同社のサブを折りたたみ格納） ==========
+  function buildCompanySectionsHtml(sections, idPrefix = 'comp-kana-') {
     return sections
       .map(
         (sec) => `
-        <div class="section-group" ${isSubSection ? '' : `id="${escapeHtml(sec.id)}"`}>
-          <div class="${headerCls}">
+        <div class="section-group" id="${escapeHtml(idPrefix + sec.indexKey)}">
+          <div class="section-header">
             <span>${escapeHtml(sec.label)}</span>
             <span class="section-count">${sec.companies.length}社</span>
           </div>
@@ -430,10 +469,17 @@
             .map((comp) => {
               const color = window.MeishiKana.pickAvatarColor(comp.name);
               const initial = window.MeishiKana.stripCorporateTitle(comp.name).charAt(0) || '会';
-              const toggleKey = keyPrefix + comp.name;
+              const toggleKey = 'comp:' + comp.name;
               const collapsed = state.collapsedCompanies.has(toggleKey);
+              const { mainCards, subCards } = window.MeishiKana.splitMainAndSub(comp.cards);
+              const countLabel =
+                subCards.length > 0
+                  ? mainCards.length > 0
+                    ? `${mainCards.length}名 (+サブ${subCards.length})`
+                    : `サブ${subCards.length}名`
+                  : `${mainCards.length}名`;
               return `
-                <div class="company-card">
+                <div class="company-card" data-company-name="${escapeHtml(comp.name)}">
                   <div class="company-header" data-company-toggle="${escapeHtml(toggleKey)}">
                     <div class="company-header-left">
                       <div class="company-icon-box" style="background:${color}">${escapeHtml(initial)}</div>
@@ -442,10 +488,11 @@
                         ${comp.kana ? `<div class="company-kana-sub">${escapeHtml(comp.kana)}</div>` : ''}
                       </div>
                     </div>
-                    <span class="company-count-badge">${comp.cards.length}名 ${collapsed ? '▸' : '▾'}</span>
+                    <span class="company-count-badge">${escapeHtml(countLabel)} ${collapsed ? '▸' : '▾'}</span>
                   </div>
                   <div class="company-members ${collapsed ? 'hidden' : ''}">
-                    ${comp.cards.map(buildCardRowHtml).join('')}
+                    ${mainCards.map(buildCardRowHtml).join('')}
+                    ${buildInlineSubToggleHtml('comp:' + comp.name, subCards)}
                   </div>
                 </div>
               `;
@@ -466,68 +513,6 @@
         rerenderFn();
       });
     });
-  }
-
-  // ========== 「その他（サブ）」一括り折りたたみセクション ==========
-  // 名前順(あ〜) / 会社名順(あ〜＋会社毎) / 取込日時順(月別) / 会社タブ(あ〜＋会社毎) で振分表示
-  function buildSubOtherSectionHtml(subCards, mode = 'name', sortDirOverride = null) {
-    if (!subCards || subCards.length === 0) return '';
-    const expanded = Boolean(state.subExpanded);
-    const dir = sortDirOverride || state.sortDir;
-
-    let innerHtml = '';
-    if (mode === 'company') {
-      const compSections = window.MeishiKana.groupByCompany(subCards, dir);
-      innerHtml = buildCompanySectionsHtml(compSections, true);
-    } else {
-      const subGroups = window.MeishiKana.sortAndGroupCards(subCards, mode, dir);
-      innerHtml = subGroups
-        .map(
-          (g) => `
-          <div class="section-group sub-inner-group">
-            <div class="sub-group-header">
-              <span>${escapeHtml(g.label)}</span>
-              <span class="section-count">${g.cards.length}名</span>
-            </div>
-            ${g.cards.map(buildCardRowHtml).join('')}
-          </div>
-        `
-        )
-        .join('');
-    }
-
-    return `
-      <div class="sub-other-section" id="sub-other-section">
-        <button type="button" class="sub-other-header" id="btn-sub-other-toggle" aria-expanded="${expanded}">
-          <span class="sub-other-title">
-            <span>その他（サブ）</span>
-            <span class="sub-other-count">${subCards.length}名</span>
-          </span>
-          <span class="sub-other-toggle-pill">${expanded ? '▾ 折りたたむ' : '▸ 開く'}</span>
-        </button>
-        <div class="sub-other-body ${expanded ? '' : 'hidden'}" id="sub-other-body">
-          ${innerHtml}
-          <button type="button" class="sub-collapse-footer-btn" id="btn-sub-other-collapse-bottom">▲ その他を折りたたむ</button>
-        </div>
-      </div>
-    `;
-  }
-
-  function bindSubOtherEvents(container, rerenderFn) {
-    const toggleBtn = container.querySelector('#btn-sub-other-toggle');
-    if (toggleBtn) {
-      toggleBtn.addEventListener('click', () => {
-        state.subExpanded = !state.subExpanded;
-        rerenderFn();
-      });
-    }
-    const collapseBottomBtn = container.querySelector('#btn-sub-other-collapse-bottom');
-    if (collapseBottomBtn) {
-      collapseBottomBtn.addEventListener('click', () => {
-        state.subExpanded = false;
-        rerenderFn();
-      });
-    }
   }
 
   // ========== 1. 名刺一覧ビュー ==========
@@ -574,30 +559,50 @@
       return;
     }
 
-    const { mainCards, subCards } = window.MeishiKana.splitMainAndSub(filtered);
-    const groups = window.MeishiKana.sortAndGroupCards(mainCards, state.sortBy, state.sortDir);
-    const useKanaIndex = (state.sortBy === 'name' || state.sortBy === 'company') && mainCards.length > 0;
+    // 会社名順（あ〜）：会社ごとのカードでまとめ、各社のメインの下に同社のサブを折りたたみ格納
+    if (state.sortBy === 'company') {
+      const compSections = window.MeishiKana.groupByCompany(filtered, state.sortDir);
+      container.classList.remove('no-index');
+      container.innerHTML = buildCompanySectionsHtml(compSections, 'kana-');
+      bindCompanyToggleEvents(container, renderCardsView);
+      bindCardRowEvents(container);
+      bindInlineSubEvents(container, renderCardsView);
+
+      const avail = new Set(compSections.map((s) => s.indexKey));
+      renderKanaIndexBar(indexBar, avail, 'kana-', document.getElementById('view-cards'));
+      return;
+    }
+
+    // 名前順（あ〜）または 取込日時順（月別）：各グループ内のメインの下にそのグループのサブを折りたたみ格納
+    const groups = window.MeishiKana.sortAndGroupCards(filtered, state.sortBy, state.sortDir);
+    const useKanaIndex = state.sortBy === 'name';
     container.classList.toggle('no-index', !useKanaIndex);
 
-    const mainHtml = groups
-      .map(
-        (g) => `
-        <div class="section-group" id="${escapeHtml(g.id)}">
-          <div class="section-header">
-            <span>${escapeHtml(g.label)}</span>
-            <span class="section-count">${g.cards.length}名</span>
+    container.innerHTML = groups
+      .map((g) => {
+        const { mainCards, subCards } = window.MeishiKana.splitMainAndSub(g.cards);
+        const countLabel =
+          subCards.length > 0
+            ? mainCards.length > 0
+              ? `${mainCards.length}名 (+サブ${subCards.length})`
+              : `サブ${subCards.length}名`
+            : `${mainCards.length}名`;
+        const subKey = `${state.sortBy}:${g.id}`;
+        return `
+          <div class="section-group" id="${escapeHtml(g.id)}">
+            <div class="section-header">
+              <span>${escapeHtml(g.label)}</span>
+              <span class="section-count">${escapeHtml(countLabel)}</span>
+            </div>
+            ${mainCards.map(buildCardRowHtml).join('')}
+            ${buildInlineSubToggleHtml(subKey, subCards)}
           </div>
-          ${g.cards.map(buildCardRowHtml).join('')}
-        </div>
-      `
-      )
+        `;
+      })
       .join('');
 
-    container.innerHTML = mainHtml + buildSubOtherSectionHtml(subCards, state.sortBy);
-
     bindCardRowEvents(container);
-    bindCompanyToggleEvents(container, renderCardsView);
-    bindSubOtherEvents(container, renderCardsView);
+    bindInlineSubEvents(container, renderCardsView);
 
     if (useKanaIndex) {
       const avail = new Set(groups.map((g) => g.indexKey));
@@ -624,22 +629,15 @@
       return;
     }
 
-    const { mainCards, subCards } = window.MeishiKana.splitMainAndSub(filtered);
-    const sections = window.MeishiKana.groupByCompany(mainCards, 'asc');
-    const mainHtml = buildCompanySectionsHtml(sections, false);
-
-    container.innerHTML = mainHtml + buildSubOtherSectionHtml(subCards, 'company', 'asc');
+    const sections = window.MeishiKana.groupByCompany(filtered, 'asc');
+    container.innerHTML = buildCompanySectionsHtml(sections, 'comp-kana-');
 
     bindCompanyToggleEvents(container, renderCompaniesView);
     bindCardRowEvents(container);
-    bindSubOtherEvents(container, renderCompaniesView);
+    bindInlineSubEvents(container, renderCompaniesView);
 
-    if (sections.length > 0) {
-      const avail = new Set(sections.map((s) => s.indexKey));
-      renderKanaIndexBar(indexBar, avail, 'comp-kana-', document.getElementById('view-companies'));
-    } else {
-      indexBar.classList.add('hidden');
-    }
+    const avail = new Set(sections.map((s) => s.indexKey));
+    renderKanaIndexBar(indexBar, avail, 'comp-kana-', document.getElementById('view-companies'));
   }
 
   // ========== 3. お気に入り・メモ・最近ビュー ==========
@@ -1666,7 +1664,7 @@
 
     // 画面がバックグラウンドに切り替わったら「その他（サブ）」も自動で折りたたむ
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden' && state.subExpanded) {
+      if (document.visibilityState === 'hidden' && state.expandedSubGroups.size > 0) {
         collapseSubGroup();
         renderCurrentView();
       }
