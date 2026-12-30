@@ -109,9 +109,20 @@ window.MeishiDrive = (function () {
   }
 
   async function findFile(query) {
-    const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(query)}&fields=files(id,name,modifiedTime)&pageSize=100`;
-    const data = await driveFetchJson(url);
-    return data.files || [];
+    const allFiles = [];
+    let pageToken = '';
+    let guard = 0;
+    do {
+      const tokenParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+      const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(query)}&fields=nextPageToken,files(id,name,modifiedTime)&pageSize=1000${tokenParam}`;
+      const data = await driveFetchJson(url);
+      if (Array.isArray(data.files)) {
+        allFiles.push(...data.files);
+      }
+      pageToken = data.nextPageToken || '';
+      guard++;
+    } while (pageToken && guard < 20);
+    return allFiles;
   }
 
   async function ensureFolder(name, parentId = null) {

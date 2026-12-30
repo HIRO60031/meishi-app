@@ -38,7 +38,9 @@
       side: 'front'
     },
     deferredInstallPrompt: null,
-    autoSyncTimer: null
+    autoSyncTimer: null,
+    loadingThumbIds: new Set(),
+    remindedReconnectForImages: false
   };
 
   // ========== ユーティリティ ==========
@@ -108,13 +110,88 @@
   }
 
   async function preloadThumbnails(cards) {
-    // Drive専用モード時は必要な分だけメモリへ順次読み込み（IndexedDBには書かない）
-    const targets = cards.filter((c) => c.hasFrontImage && !state.imageCache.has(`${c.id}_front`)).slice(0, 30);
+    // ローカルIndexedDBに存在する画像は枚数上限なしで全件キャッシュ読込（通信ゼロ・高速）
+    const targets = (cards || []).filter((c) => c.hasFrontImage && !state.imageCache.has(`${c.id}_front`));
     await Promise.all(
       targets.map(async (c) => {
-        await getCachedImage(c.id, 'front');
+        try {
+          const img = await window.MeishiDB.getImage(c.id, 'front');
+          if (img) state.imageCache.set(`${c.id}_front`, img);
+        } catch (_) {}
       })
     );
+  }
+
+  /**
+   * 展開されて画面に表示中の名刺サムネイルをオンデマンド取得し、該当カードへ即時反映する
+   * （31枚目以降やDrive専用保存モードの名刺も展開時に確実に写真を表示）
+   */
+  async function hydrateVisibleThumbnails(container) {
+    if (!container) return;
+    const rows = Array.from(container.querySelectorAll('.card-row[data-card-id]')).filter(
+      (row) => !row.closest('.hidden')
+    );
+    if (rows.length === 0) return;
+
+    const toFetch = [];
+    let needsReconnectNotice = false;
+
+    for (const row of rows) {
+      const id = row.dataset.cardId;
+      if (!id) continue;
+      const card = state.cards.find((c) => c.id === id);
+      if (!card || !card.hasFrontImage) continue;
+
+      const key = `${id}_front`;
+      if (state.imageCache.has(key)) {
+        // キャッシュ済みだがまだ<img>になっていない場合は即差し替え
+        const thumbBox = row.querySelector('.card-thumb');
+        if (thumbBox && !thumbBox.querySelector('img')) {
+          thumbBox.classList.remove('thumb-loading');
+          thumbBox.innerHTML = `<img src="${state.imageCache.get(key)}" alt="${escapeHtml(card.name)}" loading="lazy" />`;
+        }
+        continue;
+      }
+
+      if (state.loadingThumbIds.has(id)) continue;
+      toFetch.push(card);
+    }
+
+    if (toFetch.length === 0) return;
+
+    const CONCURRENCY = 6;
+    let cursor = 0;
+
+    async function worker() {
+      while (cursor < toFetch.length) {
+        const card = toFetch[cursor++];
+        state.loadingThumbIds.add(card.id);
+        try {
+          const dataUrl = await getCachedImage(card.id, 'front');
+          const boxes = document.querySelectorAll(`.card-thumb[data-thumb-card="${CSS.escape(card.id)}"]`);
+          if (dataUrl) {
+            boxes.forEach((box) => {
+              box.classList.remove('thumb-loading');
+              box.innerHTML = `<img src="${dataUrl}" alt="${escapeHtml(card.name)}" loading="lazy" />`;
+            });
+          } else {
+            boxes.forEach((box) => box.classList.remove('thumb-loading'));
+            if (!window.MeishiDrive.isConnected() && window.MeishiDB.getSettings().googleClientId) {
+              needsReconnectNotice = true;
+            }
+          }
+        } finally {
+          state.loadingThumbIds.delete(card.id);
+        }
+      }
+    }
+
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, toFetch.length) }, worker));
+
+    if (needsReconnectNotice && !state.remindedReconnectForImages) {
+      state.remindedReconnectForImages = true;
+      showToast('未表示の名刺写真を読み込むには、右上の「再連携」をタップしてください');
+    }
   }
 
   function refreshUIFromMemory() {
@@ -321,6 +398,7 @@
   // ========== 名刺行HTML生成 ==========
   function buildCardRowHtml(card) {
     const thumb = state.imageCache.get(`${card.id}_front`);
+    const needsThumbLoad = Boolean(card.hasFrontImage && !thumb);
     const avatarBg = window.MeishiKana.pickAvatarColor(card.company || card.name);
     const initial = (card.name || card.company || '?').trim().charAt(0);
     const roleText = [card.department, card.title].filter(Boolean).join(' / ');
@@ -330,7 +408,7 @@
 
     return `
       <div class="card-row ${selectedCls}" data-card-id="${escapeHtml(card.id)}">
-        <div class="card-thumb">
+        <div class="card-thumb ${needsThumbLoad ? 'thumb-loading' : ''}" data-thumb-card="${escapeHtml(card.id)}">
           ${
             thumb
               ? `<img src="${thumb}" alt="${escapeHtml(card.name)}" loading="lazy" />`
@@ -601,6 +679,7 @@
       bindCompanyToggleEvents(container, renderCardsView);
       bindCardRowEvents(container);
       bindInlineSubEvents(container, renderCardsView);
+      hydrateVisibleThumbnails(container);
 
       const avail = new Set(compSections.map((s) => s.indexKey));
       renderKanaIndexBar(indexBar, avail, 'kana-', document.getElementById('view-cards'), 'cards-company:', renderCardsView);
@@ -643,6 +722,7 @@
     bindSectionToggleEvents(container, renderCardsView);
     bindCardRowEvents(container);
     bindInlineSubEvents(container, renderCardsView);
+    hydrateVisibleThumbnails(container);
 
     if (useKanaIndex) {
       const avail = new Set(groups.map((g) => g.indexKey));
@@ -676,6 +756,7 @@
     bindCompanyToggleEvents(container, renderCompaniesView);
     bindCardRowEvents(container);
     bindInlineSubEvents(container, renderCompaniesView);
+    hydrateVisibleThumbnails(container);
 
     const avail = new Set(sections.map((s) => s.indexKey));
     renderKanaIndexBar(indexBar, avail, 'comp-kana-', document.getElementById('view-companies'), 'compTab:', renderCompaniesView);
@@ -715,6 +796,7 @@
 
     container.innerHTML = list.map(buildCardRowHtml).join('');
     bindCardRowEvents(container);
+    hydrateVisibleThumbnails(container);
   }
 
   // ========== 名刺詳細画面（モバイル＆デスクトップ共通レンダリング） ==========
@@ -1519,6 +1601,7 @@
 
     try {
       await window.MeishiDrive.connect(clientId, 'consent');
+      state.remindedReconnectForImages = false;
       updateDriveUI();
       showToast('Google Driveに接続しました！データを同期します...', 'success');
       await runDriveSync(false);
