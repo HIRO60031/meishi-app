@@ -30,7 +30,8 @@
       activeSide: 'front',
       existingMemos: [],
       existingStarred: false,
-      existingCreatedAt: null
+      existingCreatedAt: null,
+      duplicateMatches: []
     },
     lightbox: {
       front: null,
@@ -128,16 +129,17 @@
    */
   async function hydrateVisibleThumbnails(container) {
     if (!container) return;
-    const rows = Array.from(container.querySelectorAll('.card-row[data-card-id]')).filter(
-      (row) => !row.closest('.hidden')
+    const thumbBoxes = Array.from(container.querySelectorAll('.card-thumb[data-thumb-card]')).filter(
+      (box) => !box.closest('.hidden')
     );
-    if (rows.length === 0) return;
+    if (thumbBoxes.length === 0) return;
 
     const toFetch = [];
+    const seenIds = new Set();
     let needsReconnectNotice = false;
 
-    for (const row of rows) {
-      const id = row.dataset.cardId;
+    for (const thumbBox of thumbBoxes) {
+      const id = thumbBox.dataset.thumbCard;
       if (!id) continue;
       const card = state.cards.find((c) => c.id === id);
       if (!card || !card.hasFrontImage) continue;
@@ -145,15 +147,15 @@
       const key = `${id}_front`;
       if (state.imageCache.has(key)) {
         // キャッシュ済みだがまだ<img>になっていない場合は即差し替え
-        const thumbBox = row.querySelector('.card-thumb');
-        if (thumbBox && !thumbBox.querySelector('img')) {
+        if (!thumbBox.querySelector('img')) {
           thumbBox.classList.remove('thumb-loading');
           thumbBox.innerHTML = `<img src="${state.imageCache.get(key)}" alt="${escapeHtml(card.name)}" loading="lazy" />`;
         }
         continue;
       }
 
-      if (state.loadingThumbIds.has(id)) continue;
+      if (state.loadingThumbIds.has(id) || seenIds.has(id)) continue;
+      seenIds.add(id);
       toFetch.push(card);
     }
 
@@ -198,8 +200,14 @@
     state.cards = state.allCards.filter((c) => !c.deletedAt);
     document.getElementById('card-count-badge').textContent = `${state.cards.length}枚`;
     updateStorageStats();
+    updateDuplicateBanner();
     renderTagFilterBar();
     renderCurrentView();
+
+    const dupModal = document.getElementById('modal-duplicates');
+    if (dupModal && !dupModal.classList.contains('hidden')) {
+      renderDuplicatesModal();
+    }
 
     if (state.selectedCardId) {
       const exists = state.cards.find((c) => c.id === state.selectedCardId);
@@ -302,6 +310,471 @@
     }
     scheduleAutoSync();
     return record;
+  }
+
+  /**
+   * 複数名刺の更新・削除をまとめて1回の同期で永続化（重複統合用）
+   */
+  async function persistBatchCardMutations(mutations, toastMessage = '') {
+    const savedRecords = [];
+    for (const item of mutations) {
+      const record = window.MeishiDB.buildCardRecord(item.card, item.images || null);
+      savedRecords.push({ record, images: item.images || null });
+      const idx = state.allCards.findIndex((c) => c.id === record.id);
+      if (idx >= 0) state.allCards[idx] = record;
+      else state.allCards.unshift(record);
+
+      if (item.images) {
+        if (item.images.front !== undefined) {
+          if (item.images.front) {
+            state.imageCache.set(`${record.id}_front`, item.images.front);
+            state.dirtyImageKeys.add(`${record.id}_front`);
+          } else {
+            state.imageCache.delete(`${record.id}_front`);
+          }
+        }
+        if (item.images.back !== undefined) {
+          if (item.images.back) {
+            state.imageCache.set(`${record.id}_back`, item.images.back);
+            state.dirtyImageKeys.add(`${record.id}_back`);
+          } else {
+            state.imageCache.delete(`${record.id}_back`);
+          }
+        }
+      }
+    }
+
+    if (isDriveOnlyMode() && window.MeishiDrive.isConnected()) {
+      refreshUIFromMemory();
+      const syncOk = await runDriveSync(true, { suppressErrorToast: true });
+      if (syncOk) {
+        if (toastMessage) {
+          showToast(`${toastMessage}（Google Driveへ送信し携帯データは消去しました）`, 'success');
+        }
+        return savedRecords.map((s) => s.record);
+      }
+      for (const s of savedRecords) {
+        await window.MeishiDB.saveCard(s.record, s.images);
+      }
+      updateStorageStats();
+      showToast('Drive送信に失敗したため一時保存しました。次回同期時に送信して携帯データを消去します', 'error');
+      return savedRecords.map((s) => s.record);
+    }
+
+    for (const s of savedRecords) {
+      await window.MeishiDB.saveCard(s.record, s.images);
+    }
+    await loadCards();
+    if (toastMessage) {
+      showToast(toastMessage, 'success');
+    }
+    scheduleAutoSync();
+    return savedRecords.map((s) => s.record);
+  }
+
+  // ========== 重複名刺の自動検出・確認・統合 ==========
+  function updateDuplicateBanner() {
+    const banner = document.getElementById('dup-alert-banner');
+    const textEl = document.getElementById('dup-alert-text');
+    if (!banner || !textEl) return;
+    const groups = window.MeishiKana.findDuplicateGroups(state.cards);
+    if (groups.length === 0) {
+      banner.classList.add('hidden');
+      return;
+    }
+    const totalDupCards = groups.reduce((acc, g) => acc + g.cards.length, 0);
+    textEl.textContent = `会社名・氏名が一致する重複名刺が ${groups.length}組（${totalDupCards}枚）あります`;
+    banner.classList.remove('hidden');
+  }
+
+  function openDuplicatesModal() {
+    const modal = document.getElementById('modal-duplicates');
+    if (!modal) return;
+    renderDuplicatesModal();
+    modal.classList.remove('hidden');
+  }
+
+  function closeDuplicatesModal() {
+    const modal = document.getElementById('modal-duplicates');
+    if (modal) modal.classList.add('hidden');
+  }
+
+  function buildMergedCardPayload(cards) {
+    // cards は新しい順（capturedAt / updatedAt 降順）にソート済み
+    const primary = cards[0];
+    const others = cards.slice(1);
+    const pickFirst = (field) => {
+      for (const c of cards) {
+        const v = c && c[field] ? String(c[field]).trim() : '';
+        if (v) return v;
+      }
+      return '';
+    };
+
+    const tags = Array.from(
+      new Set(cards.flatMap((c) => (Array.isArray(c.tags) ? c.tags : [])).filter(Boolean))
+    );
+
+    const seenMemoKeys = new Set();
+    const mergedMemos = [];
+    cards.forEach((c) => {
+      (c.memos || []).forEach((m) => {
+        if (!m || !m.text) return;
+        const mKey = m.id || `${m.createdAt || ''}|${m.text}`;
+        const contentKey = `${m.createdAt || ''}|${m.text}`;
+        if (seenMemoKeys.has(mKey) || seenMemoKeys.has(contentKey)) return;
+        seenMemoKeys.add(mKey);
+        seenMemoKeys.add(contentKey);
+        mergedMemos.push(m);
+      });
+    });
+    mergedMemos.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+
+    const earliestCreatedAt = cards.reduce((minIso, c) => {
+      if (!c.createdAt) return minIso;
+      if (!minIso) return c.createdAt;
+      return new Date(c.createdAt).getTime() < new Date(minIso).getTime() ? c.createdAt : minIso;
+    }, primary.createdAt || new Date().toISOString());
+
+    const now = new Date().toISOString();
+    const merged = Object.assign({}, primary, {
+      category: cards.some((c) => c.category !== 'sub') ? 'main' : 'sub',
+      isCurrentRep: cards.some((c) => c.isCurrentRep !== false),
+      name: pickFirst('name'),
+      nameKana: pickFirst('nameKana'),
+      company: pickFirst('company'),
+      companyKana: pickFirst('companyKana'),
+      industry: pickFirst('industry'),
+      department: pickFirst('department'),
+      title: pickFirst('title'),
+      email: pickFirst('email'),
+      mobile: pickFirst('mobile'),
+      phone: pickFirst('phone'),
+      fax: pickFirst('fax'),
+      postalCode: pickFirst('postalCode'),
+      address: pickFirst('address'),
+      website: pickFirst('website'),
+      metAt: pickFirst('metAt'),
+      tags,
+      memos: mergedMemos,
+      starred: cards.some((c) => Boolean(c.starred)),
+      capturedAt: primary.capturedAt || now,
+      createdAt: earliestCreatedAt,
+      updatedAt: now,
+      deletedAt: null
+    });
+
+    return { merged, primary, others };
+  }
+
+  async function prepareMergeMutations(group) {
+    const { merged, primary, others } = buildMergedCardPayload(group.cards);
+    const imagesPayload = {};
+    let hasImageOverride = false;
+
+    if (!primary.hasFrontImage) {
+      const donor = others.find((c) => c.hasFrontImage);
+      if (donor) {
+        const img = await getCachedImage(donor.id, 'front');
+        if (img) {
+          imagesPayload.front = img;
+          hasImageOverride = true;
+        }
+      }
+    }
+    if (!primary.hasBackImage) {
+      const donor = others.find((c) => c.hasBackImage);
+      if (donor) {
+        const img = await getCachedImage(donor.id, 'back');
+        if (img) {
+          imagesPayload.back = img;
+          hasImageOverride = true;
+        }
+      }
+    }
+
+    const now = new Date().toISOString();
+    const mutations = [{ card: merged, images: hasImageOverride ? imagesPayload : null }];
+    others.forEach((o) => {
+      mutations.push({
+        card: Object.assign({}, o, { deletedAt: now, updatedAt: now }),
+        images: null
+      });
+    });
+    return mutations;
+  }
+
+  async function mergeDuplicateGroup(groupKey) {
+    const groups = window.MeishiKana.findDuplicateGroups(state.cards);
+    const group = groups.find((g) => g.key === groupKey);
+    if (!group || group.cards.length < 2) return;
+    const mutations = await prepareMergeMutations(group);
+    await persistBatchCardMutations(
+      mutations,
+      `「${group.name}（${group.company}）」の重複${group.cards.length}枚を1枚に統合しました`
+    );
+  }
+
+  async function mergeAllDuplicateGroups() {
+    const groups = window.MeishiKana.findDuplicateGroups(state.cards);
+    if (groups.length === 0) return;
+    const totalCards = groups.reduce((acc, g) => acc + g.cards.length, 0);
+    if (!confirm(`重複している ${groups.length}組（計${totalCards}枚）を、最新の名刺をベースに各1枚へ一括統合しますか？\n（メモ・タグ・不足項目・画像は自動で引き継がれます）`)) {
+      return;
+    }
+    const allMutations = [];
+    for (const g of groups) {
+      const m = await prepareMergeMutations(g);
+      allMutations.push(...m);
+    }
+    await persistBatchCardMutations(
+      allMutations,
+      `${groups.length}組の重複名刺をすべて統合しました`
+    );
+  }
+
+  function renderDuplicatesModal() {
+    const summaryBar = document.getElementById('duplicates-summary-bar');
+    const container = document.getElementById('duplicates-list-container');
+    if (!summaryBar || !container) return;
+
+    const groups = window.MeishiKana.findDuplicateGroups(state.cards);
+    if (groups.length === 0) {
+      summaryBar.innerHTML = '<span>✅ 重複している名刺はありません</span>';
+      container.innerHTML = `
+        <div class="empty-state">
+          <h3>重複はありません</h3>
+          <p>会社名と氏名が一致する重複名刺は見つかりませんでした。</p>
+        </div>
+      `;
+      return;
+    }
+
+    const totalCards = groups.reduce((acc, g) => acc + g.cards.length, 0);
+    summaryBar.innerHTML = `
+      <span>⚠️ ${groups.length}組（計${totalCards}枚）の重複を検出（法人格・空白の表記ゆれも吸収）</span>
+      <button type="button" id="btn-merge-all-dups" class="btn btn-primary btn-sm">✨ すべて一括統合</button>
+    `;
+
+    container.innerHTML = groups
+      .map((g) => {
+        const itemsHtml = g.cards
+          .map((card, idx) => {
+            const thumb = state.imageCache.get(`${card.id}_front`);
+            const needsThumbLoad = Boolean(card.hasFrontImage && !thumb);
+            const avatarBg = window.MeishiKana.pickAvatarColor(card.company || card.name);
+            const initial = (card.name || card.company || '?').trim().charAt(0);
+            const roleText = [card.department, card.title].filter(Boolean).join(' / ');
+            const contactText = [card.mobile || card.phone, card.email].filter(Boolean).join(' · ');
+            const memoCount = (card.memos || []).length;
+            return `
+              <div class="dup-item-row" data-dup-card-id="${escapeHtml(card.id)}">
+                <div class="card-thumb ${needsThumbLoad ? 'thumb-loading' : ''}" data-thumb-card="${escapeHtml(card.id)}">
+                  ${
+                    thumb
+                      ? `<img src="${thumb}" alt="${escapeHtml(card.name)}" loading="lazy" />`
+                      : `<div class="card-avatar-fallback" style="background:${avatarBg}">${escapeHtml(initial)}</div>`
+                  }
+                </div>
+                <div class="dup-item-body">
+                  <div class="dup-item-top">
+                    ${idx === 0 ? '<span class="dup-badge-latest">最新</span>' : ''}
+                    <span class="meta-badge">🕒 ${escapeHtml(window.MeishiKana.formatDateTime(card.capturedAt))}</span>
+                    ${card.isCurrentRep === false ? '<span class="meta-badge former-badge">旧担当</span>' : ''}
+                    ${card.category === 'sub' ? '<span class="meta-badge sub-badge">サブ</span>' : ''}
+                    ${memoCount > 0 ? `<span class="meta-badge memo">📝 メモ ${memoCount}</span>` : ''}
+                  </div>
+                  <div class="dup-item-meta">
+                    <div>${escapeHtml(card.company || '会社未設定')}${roleText ? ` / ${escapeHtml(roleText)}` : ''}</div>
+                    ${contactText ? `<div>${escapeHtml(contactText)}</div>` : ''}
+                  </div>
+                  <div class="dup-item-actions">
+                    <button type="button" class="btn-ghost-sm" data-dup-view="${escapeHtml(card.id)}">詳細を見る</button>
+                    <button type="button" class="btn-ghost-sm danger" data-dup-delete="${escapeHtml(card.id)}">この1枚を削除</button>
+                  </div>
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+
+        return `
+          <div class="dup-group-card">
+            <div class="dup-group-header">
+              <div class="dup-group-title-wrap">
+                <div class="dup-group-name">
+                  ${escapeHtml(g.name)}
+                  <span class="dup-group-badge">${g.cards.length}枚重複</span>
+                </div>
+                <div class="dup-group-company">${escapeHtml(g.company)}</div>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" data-dup-merge="${escapeHtml(g.key)}">✨ 1枚へ統合</button>
+            </div>
+            <div class="dup-group-items">${itemsHtml}</div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const mergeAllBtn = summaryBar.querySelector('#btn-merge-all-dups');
+    if (mergeAllBtn) {
+      mergeAllBtn.addEventListener('click', mergeAllDuplicateGroups);
+    }
+
+    container.querySelectorAll('[data-dup-merge]').forEach((btn) => {
+      btn.addEventListener('click', () => mergeDuplicateGroup(btn.dataset.dupMerge));
+    });
+
+    container.querySelectorAll('[data-dup-view]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.dupView;
+        if (isDesktopLayout()) closeDuplicatesModal();
+        openCardDetail(id);
+      });
+    });
+
+    container.querySelectorAll('[data-dup-delete]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.dataset.dupDelete;
+        const card = state.cards.find((c) => c.id === id);
+        if (!card) return;
+        if (!confirm(`「${card.name}（${card.company}）」のこの1枚（${window.MeishiKana.formatDateTime(card.capturedAt)} 取込）を削除しますか？`)) {
+          return;
+        }
+        const now = new Date().toISOString();
+        const deleted = Object.assign({}, card, { deletedAt: now, updatedAt: now });
+        await persistCardMutation(deleted, null, '重複名刺を1枚削除しました');
+      });
+    });
+
+    hydrateVisibleThumbnails(container);
+  }
+
+  function checkEditorDuplicates() {
+    const alertBox = document.getElementById('editor-dup-alert');
+    const summaryEl = document.getElementById('editor-dup-summary');
+    if (!alertBox || !summaryEl) return [];
+
+    const name = (document.getElementById('field-name').value || '').trim();
+    const company = (document.getElementById('field-company').value || '').trim();
+    const matches = window.MeishiKana.findDuplicatesForCandidate(
+      state.cards,
+      company,
+      name,
+      state.editor.cardId
+    );
+    state.editor.duplicateMatches = matches;
+
+    if (matches.length === 0) {
+      alertBox.classList.add('hidden');
+      return matches;
+    }
+
+    const first = matches[0];
+    const roleText = [first.department, first.title].filter(Boolean).join(' / ');
+    const memoCount = (first.memos || []).length;
+    const moreText = matches.length > 1 ? `（ほか${matches.length - 1}件の一致あり）` : '';
+    summaryEl.innerHTML = `
+      <strong>${escapeHtml(first.name)}</strong> / ${escapeHtml(first.company)} ${escapeHtml(moreText)}<br/>
+      ${roleText ? `${escapeHtml(roleText)} · ` : ''}取込: ${escapeHtml(window.MeishiKana.formatDateTime(first.capturedAt))}${memoCount > 0 ? ` · メモ${memoCount}件` : ''}
+    `;
+    alertBox.classList.remove('hidden');
+    return matches;
+  }
+
+  async function mergeEditorIntoExistingCard() {
+    const matches = checkEditorDuplicates();
+    if (!matches || matches.length === 0) {
+      showToast('統合対象の既存名刺が見つかりません', 'error');
+      return;
+    }
+    const existing = matches[0];
+    const getVal = (id) => document.getElementById(id).value.trim();
+
+    const formTagsRaw = getVal('field-tags');
+    const formTags = formTagsRaw
+      ? formTagsRaw.split(/[,、\s　]+/).map((t) => t.replace(/^#/, '').trim()).filter(Boolean)
+      : [];
+    const mergedTags = Array.from(new Set([...(existing.tags || []), ...formTags]));
+
+    const mergedMemos = (existing.memos || []).slice();
+    if (state.editor.existingMemos && state.editor.existingMemos.length > 0) {
+      const ids = new Set(mergedMemos.map((m) => m.id));
+      state.editor.existingMemos.forEach((m) => {
+        if (m && m.text && !ids.has(m.id)) mergedMemos.push(m);
+      });
+    }
+    const initialMemo = getVal('field-initialMemo');
+    if (initialMemo) {
+      mergedMemos.unshift({
+        id: 'memo_' + Date.now().toString(36),
+        text: initialMemo,
+        createdAt: new Date().toISOString()
+      });
+    }
+    mergedMemos.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+
+    const capturedInput = getVal('field-capturedAt');
+    const capturedAt = capturedInput ? new Date(capturedInput).toISOString() : (existing.capturedAt || new Date().toISOString());
+    const now = new Date().toISOString();
+
+    const pick = (formVal, existingVal) => (formVal ? formVal : (existingVal || ''));
+    const mergedCard = Object.assign({}, existing, {
+      category: getVal('field-category') === 'sub' ? 'sub' : (existing.category || 'main'),
+      isCurrentRep: getVal('field-isCurrentRep') !== 'false',
+      name: pick(getVal('field-name'), existing.name),
+      nameKana: pick(window.MeishiKana.romajiToHiragana(getVal('field-nameKana')), existing.nameKana),
+      company: pick(getVal('field-company'), existing.company),
+      companyKana: pick(window.MeishiKana.normalizeToHiragana(getVal('field-companyKana')), existing.companyKana),
+      industry: pick(getVal('field-industry'), existing.industry),
+      department: pick(getVal('field-department'), existing.department),
+      title: pick(getVal('field-title'), existing.title),
+      email: pick(getVal('field-email'), existing.email),
+      mobile: pick(getVal('field-mobile'), existing.mobile),
+      phone: pick(getVal('field-phone'), existing.phone),
+      fax: pick(getVal('field-fax'), existing.fax),
+      postalCode: pick(getVal('field-postalCode'), existing.postalCode),
+      address: pick(getVal('field-address'), existing.address),
+      website: pick(getVal('field-website'), existing.website),
+      metAt: pick(getVal('field-metAt'), existing.metAt),
+      tags: mergedTags,
+      memos: mergedMemos,
+      starred: Boolean(existing.starred || state.editor.existingStarred),
+      capturedAt,
+      updatedAt: now
+    });
+
+    // 画像はエディタ側に新しい画像がある場合のみ上書きし、無い側は既存の画像を維持
+    const imgPayload = {};
+    let hasImgChanges = false;
+    if (state.editor.frontImage) {
+      imgPayload.front = state.editor.frontImage;
+      hasImgChanges = true;
+    }
+    if (state.editor.backImage) {
+      imgPayload.back = state.editor.backImage;
+      hasImgChanges = true;
+    }
+
+    const mutations = [{ card: mergedCard, images: hasImgChanges ? imgPayload : null }];
+    // 既存名刺を編集中に別の重複名刺へ統合した場合は、元の編集名刺を論理削除
+    if (state.editor.cardId && state.editor.cardId !== existing.id) {
+      const editingOrig = state.cards.find((c) => c.id === state.editor.cardId);
+      if (editingOrig) {
+        mutations.push({
+          card: Object.assign({}, editingOrig, { deletedAt: now, updatedAt: now }),
+          images: null
+        });
+      }
+    }
+
+    closeEditor();
+    await persistBatchCardMutations(
+      mutations,
+      `既存名刺「${mergedCard.name}（${mergedCard.company}）」へ統合しました`
+    );
+    state.selectedCardId = mergedCard.id;
+    refreshUIFromMemory();
   }
 
   function getFilteredCards() {
@@ -1239,7 +1712,8 @@
       activeSide: 'front',
       existingMemos: isEdit ? (card.memos || []).slice() : [],
       existingStarred: isEdit ? Boolean(card.starred) : false,
-      existingCreatedAt: isEdit ? card.createdAt : null
+      existingCreatedAt: isEdit ? card.createdAt : null,
+      duplicateMatches: []
     };
 
     setEditorCategory(initialCat);
@@ -1275,6 +1749,7 @@
     setVal('field-capturedAt', window.MeishiKana.toDateTimeLocalValue(capturedIso));
 
     updateEditorImagePreview();
+    checkEditorDuplicates();
     document.getElementById('modal-editor').classList.remove('hidden');
   }
 
@@ -1405,12 +1880,20 @@
         if (imageAdjusted) updateEditorImagePreview();
       }
 
-      showToast(
-        imageAdjusted
-          ? '名刺を自動切り抜き・向き補正し、文字情報を入力しました！'
-          : '高性能OCRで名刺情報を自動入力しました！内容を確認して保存してください',
-        'success'
-      );
+      const dupMatches = checkEditorDuplicates();
+      if (dupMatches.length > 0) {
+        showToast(
+          `⚠️ 同じ会社名・氏名の既存名刺が見つかりました（画面内の「既存名刺に統合して保存」が使えます）`,
+          'info'
+        );
+      } else {
+        showToast(
+          imageAdjusted
+            ? '名刺を自動切り抜き・向き補正し、文字情報を入力しました！'
+            : '高性能OCRで名刺情報を自動入力しました！内容を確認して保存してください',
+          'success'
+        );
+      }
     } catch (err) {
       showToast(err.message || 'OCR読み取りに失敗しました', 'error');
     } finally {
@@ -1428,6 +1911,19 @@
       showToast('氏名または会社名を入力してください', 'error');
       document.getElementById('field-name').focus();
       return;
+    }
+
+    // 新規登録時に会社名・氏名が一致する既存名刺がある場合は確認ダイアログで通知
+    if (!state.editor.cardId) {
+      const dups = window.MeishiKana.findDuplicatesForCandidate(state.cards, company, name, null);
+      if (dups.length > 0) {
+        const proceed = confirm(
+          `同じ会社名・氏名（${company} / ${name}）の名刺がすでに${dups.length}件登録されています。\n` +
+            `このまま別の名刺として新規保存しますか？\n\n` +
+            `※「キャンセル」して「✨ 既存名刺に統合して保存」を押すと重複せずに統合できます。`
+        );
+        if (!proceed) return;
+      }
     }
 
     const tagsRaw = getVal('field-tags');
@@ -1857,6 +2353,20 @@
         document.querySelectorAll('.sub-tab').forEach((t) => t.classList.toggle('active', t === tab));
         renderFavoritesView();
       });
+    });
+
+    // 重複確認・整理モーダル＆登録時重複リアルタイム検出
+    bindById('btn-open-duplicates', 'click', openDuplicatesModal);
+    bindById('btn-check-duplicates', 'click', openDuplicatesModal);
+    bindById('btn-duplicates-close', 'click', closeDuplicatesModal);
+    bindById('field-name', 'input', checkEditorDuplicates);
+    bindById('field-company', 'input', checkEditorDuplicates);
+    bindById('btn-editor-merge-dup', 'click', mergeEditorIntoExistingCard);
+    bindById('btn-editor-view-dup', 'click', () => {
+      const first = state.editor.duplicateMatches && state.editor.duplicateMatches[0];
+      if (!first) return;
+      closeEditor();
+      openCardDetail(first.id);
     });
 
     // エディタモーダル

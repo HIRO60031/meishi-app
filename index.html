@@ -11,7 +11,7 @@
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" href="./icons/icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="./icons/icon.svg" />
-  <link rel="stylesheet" href="./css/styles.css?v=1.12.2" />
+  <link rel="stylesheet" href="./css/styles.css?v=1.13.0" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -22,7 +22,7 @@
           <img src="./icons/icon.svg" alt="" class="brand-icon" />
           <div class="brand-text">
             <h1 class="brand-title">MeishiHub</h1>
-            <span class="version-pill">v1.12.2</span>
+            <span class="version-pill">v1.13.0</span>
             <span id="card-count-badge" class="count-pill">0枚</span>
           </div>
         </div>
@@ -81,6 +81,15 @@
 
         <!-- タグフィルタバー（タグが存在するときのみ表示） -->
         <div id="tag-filter-bar" class="tag-filter-bar hidden"></div>
+
+        <!-- 重複名刺の自動検出アラートバナー（会社名＋氏名が重複しているときのみ表示） -->
+        <div id="dup-alert-banner" class="dup-alert-banner hidden" role="status" aria-live="polite">
+          <div class="dup-alert-left">
+            <span class="dup-alert-icon" aria-hidden="true">⚠️</span>
+            <span id="dup-alert-text" class="dup-alert-text">会社名・氏名が一致する重複名刺があります</span>
+          </div>
+          <button type="button" id="btn-open-duplicates" class="dup-alert-btn">確認・整理</button>
+        </div>
       </div>
     </header>
 
@@ -340,6 +349,8 @@
                 </div>
               </div>
 
+              <button type="button" id="btn-check-duplicates" class="btn btn-secondary full-width">🔍 重複名刺をチェック・整理（会社名＋氏名一致）</button>
+
               <div class="action-grid">
                 <button id="btn-export-json" class="btn btn-secondary">JSONバックアップ保存</button>
                 <button id="btn-import-json" class="btn btn-secondary">JSONから復元</button>
@@ -364,7 +375,7 @@
                 </div>
                 <div>
                   <h2>スマホのホーム画面に追加（PWA）</h2>
-                  <p class="settings-sub">アプリのようにフルスクリーンで素早く起動できます（現在 v1.12.2）</p>
+                  <p class="settings-sub">アプリのようにフルスクリーンで素早く起動できます（現在 v1.13.0）</p>
                 </div>
               </div>
               <button type="button" id="btn-install-pwa" class="btn btn-primary full-width hidden">この端末にアプリをインストール</button>
@@ -375,7 +386,7 @@
               </div>
             </div>
 
-            <div class="app-version-footer">MeishiHub バージョン v1.12.2</div>
+            <div class="app-version-footer">MeishiHub バージョン v1.13.0</div>
           </div>
         </section>
       </main>
@@ -627,6 +638,16 @@
           <input type="hidden" id="field-category" value="main" />
           <input type="hidden" id="field-isCurrentRep" value="true" />
 
+          <!-- 登録・編集時の重複リアルタイム警告 -->
+          <div id="editor-dup-alert" class="editor-dup-alert hidden" role="alert">
+            <div class="editor-dup-head">⚠️ 同じ会社名・氏名の名刺がすでに登録されています</div>
+            <div id="editor-dup-summary" class="editor-dup-summary"></div>
+            <div class="editor-dup-actions">
+              <button type="button" id="btn-editor-merge-dup" class="btn btn-primary btn-sm">✨ 既存名刺に統合して保存</button>
+              <button type="button" id="btn-editor-view-dup" class="btn btn-secondary btn-sm">既存名刺を見る</button>
+            </div>
+          </div>
+
           <div class="form-section-title">登録区分・担当状況</div>
           <div class="category-segment category-segment-3" role="group" aria-label="登録区分と現担当設定">
             <button type="button" class="cat-seg-btn active" data-category="main" aria-pressed="true">
@@ -761,6 +782,19 @@
     </div>
   </div>
 
+  <!-- 重複名刺の確認・整理モーダル -->
+  <div id="modal-duplicates" class="modal slide-modal hidden" role="dialog" aria-modal="true" aria-label="重複名刺の確認・整理">
+    <div class="modal-sheet">
+      <div class="sheet-header">
+        <button type="button" id="btn-duplicates-close" class="text-btn">閉じる</button>
+        <h2>重複名刺の確認・整理</h2>
+        <span style="width:48px"></span>
+      </div>
+      <div id="duplicates-summary-bar" class="dup-summary-bar"></div>
+      <div id="duplicates-list-container" class="dup-list-scroll"></div>
+    </div>
+  </div>
+
   <!-- 画像拡大ライトボックス -->
   <div id="modal-lightbox" class="modal lightbox-modal hidden" role="dialog" aria-modal="true" aria-label="名刺画像拡大">
     <button id="btn-lightbox-close" class="lightbox-close" aria-label="閉じる">&times;</button>
@@ -827,14 +861,14 @@
   <script async defer src="https://accounts.google.com/gsi/client"></script>
 
   <!-- アプリモジュール（file:// でも HTTP(S) でも動作する順序ロード） -->
-  <script src="./js/kana.js?v=1.12.2"></script>
-  <script src="./js/db.js?v=1.12.2"></script>
-  <script src="./js/security.js?v=1.12.2"></script>
-  <script src="./js/cropper.js?v=1.12.2"></script>
-  <script src="./js/camera.js?v=1.12.2"></script>
-  <script src="./js/ocr.js?v=1.12.2"></script>
-  <script src="./js/drive.js?v=1.12.2"></script>
-  <script src="./js/sample.js?v=1.12.2"></script>
-  <script src="./js/app.js?v=1.12.2"></script>
+  <script src="./js/kana.js?v=1.13.0"></script>
+  <script src="./js/db.js?v=1.13.0"></script>
+  <script src="./js/security.js?v=1.13.0"></script>
+  <script src="./js/cropper.js?v=1.13.0"></script>
+  <script src="./js/camera.js?v=1.13.0"></script>
+  <script src="./js/ocr.js?v=1.13.0"></script>
+  <script src="./js/drive.js?v=1.13.0"></script>
+  <script src="./js/sample.js?v=1.13.0"></script>
+  <script src="./js/app.js?v=1.13.0"></script>
 </body>
 </html>

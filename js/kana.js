@@ -453,6 +453,78 @@ window.MeishiKana = (function () {
   }
 
   /**
+   * 重複判定用の正規化キーを生成（会社名＋氏名）
+   * 空白（半角/全角）・法人格（株式会社/(株)/Inc.等）・全角半角・英字大小の揺れを吸収
+   */
+  function normalizeForDup(text) {
+    if (!text) return '';
+    return String(text)
+      .replace(/[Ａ-Ｚａ-ｚ０-９]/g, (s) => String.fromCharCode(s.charCodeAt(0) - 0xFEE0))
+      .replace(/[\s　・･]+/g, '')
+      .toLowerCase()
+      .trim();
+  }
+
+  function getDuplicateKey(card) {
+    if (!card) return '';
+    const normName = normalizeForDup(card.name);
+    const normCompany = normalizeForDup(stripCorporateTitle(card.company));
+    if (!normName || !normCompany) return '';
+    return `${normCompany}||${normName}`;
+  }
+
+  /**
+   * 会社名＋氏名が一致する重複グループをすべて抽出（各組内は取込日時が新しい順）
+   */
+  function findDuplicateGroups(cards) {
+    const map = new Map();
+    (cards || []).forEach((c) => {
+      if (!c || c.deletedAt) return;
+      const key = getDuplicateKey(c);
+      if (!key) return;
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(c);
+    });
+
+    const groups = [];
+    map.forEach((list, key) => {
+      if (list.length >= 2) {
+        const sorted = list.slice().sort((a, b) => {
+          const ta = new Date(a.capturedAt || a.updatedAt || 0).getTime();
+          const tb = new Date(b.capturedAt || b.updatedAt || 0).getTime();
+          return tb - ta;
+        });
+        groups.push({
+          key,
+          company: sorted[0].company,
+          name: sorted[0].name,
+          cards: sorted
+        });
+      }
+    });
+
+    groups.sort((a, b) => {
+      const ca = getCompanySortInfo(a.cards[0]).key;
+      const cb = getCompanySortInfo(b.cards[0]).key;
+      return ca.localeCompare(cb, 'ja', { numeric: true });
+    });
+    return groups;
+  }
+
+  /**
+   * 指定した会社名・氏名に一致する既存名刺を検索（編集中の自分自身は除外可能）
+   */
+  function findDuplicatesForCandidate(cards, company, name, excludeId = null) {
+    const targetKey = getDuplicateKey({ company, name });
+    if (!targetKey) return [];
+    return (cards || []).filter((c) => {
+      if (!c || c.deletedAt) return false;
+      if (excludeId && c.id === excludeId) return false;
+      return getDuplicateKey(c) === targetKey;
+    });
+  }
+
+  /**
    * 文字列から安定したビジネス向けカラーを返す
    */
   function pickAvatarColor(seed) {
@@ -480,6 +552,9 @@ window.MeishiKana = (function () {
     sortCardsFlat,
     sortAndGroupCards,
     groupByCompany,
+    getDuplicateKey,
+    findDuplicateGroups,
+    findDuplicatesForCandidate,
     formatDateTime,
     toDateTimeLocalValue,
     pickAvatarColor
