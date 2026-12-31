@@ -26,9 +26,112 @@ window.MeishiCamera = (function () {
   let capturedAt = null;
   let onCompleteCallback = null;
   let directNativeSession = null;
+  let defaultCaptureHandler = null;
+  let pendingFilePicker = false;
+  let isProcessingFile = false;
+  let focusCheckTimers = [];
+  const processedFiles = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
+  let lastProcessedSig = '';
+  let lastProcessedAt = 0;
+
+  function getFileSig(file) {
+    if (!file) return '';
+    return `${file.name || ''}:${file.size || 0}:${file.lastModified || 0}`;
+  }
+
+  function isAlreadyProcessed(file) {
+    if (!file) return true;
+    if (processedFiles && processedFiles.has(file)) return true;
+    const sig = getFileSig(file);
+    if (sig && sig === lastProcessedSig && Date.now() - lastProcessedAt < 5000) {
+      return true;
+    }
+    return false;
+  }
+
+  function markProcessed(file) {
+    if (!file) return;
+    if (processedFiles) processedFiles.add(file);
+    lastProcessedSig = getFileSig(file);
+    lastProcessedAt = Date.now();
+  }
 
   const MAX_EDGE = 2000;
   const JPEG_QUALITY = 0.9;
+
+  function showCaptureLoading(message = '撮影した名刺画像を読み込み中...') {
+    const overlay = document.getElementById('capture-loading-overlay');
+    const txt = document.getElementById('capture-loading-text');
+    if (txt) txt.textContent = message;
+    if (overlay) overlay.classList.remove('hidden');
+  }
+
+  function hideCaptureLoading() {
+    const overlay = document.getElementById('capture-loading-overlay');
+    if (overlay) overlay.classList.add('hidden');
+  }
+
+  function clearFocusCheckTimers() {
+    focusCheckTimers.forEach((t) => clearTimeout(t));
+    focusCheckTimers = [];
+  }
+
+  function setDefaultCaptureHandler(fn) {
+    defaultCaptureHandler = typeof fn === 'function' ? fn : null;
+  }
+
+  function triggerFileInput(inputEl) {
+    if (!inputEl) return;
+    if (isProcessingFile) {
+      window.MeishiAppToast && window.MeishiAppToast('前の画像を読み込み中です。少しお待ちください');
+      return;
+    }
+    clearFocusCheckTimers();
+    pendingFilePicker = true;
+    if (window.MeishiSecurity && typeof window.MeishiSecurity.suspendAutoLock === 'function') {
+      window.MeishiSecurity.suspendAutoLock(180000);
+    }
+    try {
+      inputEl.value = '';
+    } catch (_) {}
+    inputEl.click();
+  }
+
+  function inspectPendingInputsOnReturn() {
+    if (!pendingFilePicker || isProcessingFile) return;
+    const e = els();
+    const candidates = [e.inputNative, e.inputGallery];
+    for (const inp of candidates) {
+      const file = inp && inp.files && inp.files[0];
+      if (file && !isAlreadyProcessed(file)) {
+        processSelectedFile(file, inp);
+        return;
+      }
+    }
+  }
+
+  function scheduleReturnChecks() {
+    if (!pendingFilePicker || isProcessingFile) return;
+    clearFocusCheckTimers();
+    // Android Chrome / 高画素カメラ復帰時はファイル書出・change発火が最大数秒遅れることがあるため段階的に点検
+    [120, 450, 1000, 1800, 3000].forEach((delay) => {
+      focusCheckTimers.push(setTimeout(inspectPendingInputsOnReturn, delay));
+    });
+    // 3.5秒待ってもファイルが無ければ自動ロック猶予だけ解除（directNativeSessionは遅延changeに備え保持）
+    focusCheckTimers.push(
+      setTimeout(() => {
+        if (pendingFilePicker && !isProcessingFile) {
+          inspectPendingInputsOnReturn();
+          if (pendingFilePicker && !isProcessingFile) {
+            pendingFilePicker = false;
+            if (window.MeishiSecurity && typeof window.MeishiSecurity.resumeAutoLock === 'function') {
+              window.MeishiSecurity.resumeAutoLock();
+            }
+          }
+        }
+      }, 3500)
+    );
+  }
 
   function els() {
     return {
@@ -72,13 +175,11 @@ window.MeishiCamera = (function () {
 
     const triggerNative = () => {
       directNativeSession = null;
-      e.inputNative.value = '';
-      e.inputNative.click();
+      triggerFileInput(e.inputNative);
     };
     const triggerGallery = () => {
       directNativeSession = null;
-      e.inputGallery.value = '';
-      e.inputGallery.click();
+      triggerFileInput(e.inputGallery);
     };
 
     document.getElementById('btn-native-camera').addEventListener('click', triggerNative);
@@ -88,7 +189,18 @@ window.MeishiCamera = (function () {
     document.getElementById('btn-pick-gallery-fallback').addEventListener('click', triggerGallery);
 
     e.inputNative.addEventListener('change', handleFileSelected);
+    e.inputNative.addEventListener('input', handleFileSelected);
     e.inputGallery.addEventListener('change', handleFileSelected);
+    e.inputGallery.addEventListener('input', handleFileSelected);
+
+    // OS標準カメラから戻った際の change 取りこぼし対策（Android Chrome / Galaxy対策）
+    window.addEventListener('focus', scheduleReturnChecks);
+    window.addEventListener('pageshow', scheduleReturnChecks);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        scheduleReturnChecks();
+      }
+    });
 
     // ズームプリセット（1.0x / 1.5x / 2.0x）
     document.querySelectorAll('.zoom-pill').forEach((btn) => {
@@ -159,8 +271,7 @@ window.MeishiCamera = (function () {
       capturedAt: options.capturedAt || null,
       onComplete: options.onComplete || null
     };
-    e.inputNative.value = '';
-    e.inputNative.click();
+    triggerFileInput(e.inputNative);
   }
 
   async function open(options = {}) {
@@ -686,8 +797,7 @@ window.MeishiCamera = (function () {
   function captureFromVideo() {
     const e = els();
     if (!stream || !e.video.videoWidth) {
-      e.inputNative.value = '';
-      e.inputNative.click();
+      triggerFileInput(e.inputNative);
       return;
     }
 
@@ -723,14 +833,48 @@ window.MeishiCamera = (function () {
     onImageCaptured(dataUrl);
   }
 
-  async function handleFileSelected(event) {
-    const file = event.target.files && event.target.files[0];
+  function handleFileSelected(event) {
+    const inputEl = event.target;
+    const file = inputEl && inputEl.files && inputEl.files[0];
     if (!file) {
-      directNativeSession = null;
       return;
     }
+    processSelectedFile(file, inputEl);
+  }
+
+  async function processSelectedFile(initialFile, inputEl) {
+    if (!initialFile) return;
+    if (isAlreadyProcessed(initialFile)) return;
+    if (isProcessingFile) return;
+
+    isProcessingFile = true;
+    pendingFilePicker = false;
+    clearFocusCheckTimers();
+    markProcessed(initialFile);
+
+    showCaptureLoading('撮影した名刺画像を読み込み中...');
+    let deliveryAction = null;
     try {
+      let file = initialFile;
+      // Android標準カメラ直後に一時ファイルが0バイトのまま返るケースへの待機リトライ
+      for (let retry = 0; retry < 3 && file.size === 0; retry++) {
+        await new Promise((r) => setTimeout(r, 200));
+        const refreshed = inputEl && inputEl.files && inputEl.files[0];
+        if (refreshed && refreshed.size > 0) {
+          file = refreshed;
+          markProcessed(file);
+          break;
+        }
+      }
+
+      if (file.size === 0) {
+        throw new Error('カメラ画像が空（0バイト）でした。もう一度撮影してください。');
+      }
+
       const optimized = await optimizeImageFile(file);
+      const modalEl = els().modal;
+      const isModalHidden = !modalEl || modalEl.classList.contains('hidden');
+
       if (directNativeSession) {
         const sess = directNativeSession;
         directNativeSession = null;
@@ -739,13 +883,48 @@ window.MeishiCamera = (function () {
           back: sess.startSide === 'back' ? optimized : sess.initialBack,
           capturedAt: sess.capturedAt || new Date().toISOString()
         };
-        if (sess.onComplete) sess.onComplete(result);
-        return;
+        if (sess.onComplete) {
+          deliveryAction = () => sess.onComplete(result);
+        }
+      } else if (isModalHidden && defaultCaptureHandler) {
+        // モーダルが閉じているのにセッションが消失した場合でも取りこぼさず新規登録へ引き継ぐ
+        const handler = defaultCaptureHandler;
+        deliveryAction = () =>
+          handler({
+            front: optimized,
+            back: null,
+            capturedAt: new Date().toISOString()
+          });
+      } else {
+        deliveryAction = () => onImageCaptured(optimized);
       }
-      onImageCaptured(optimized);
     } catch (err) {
       directNativeSession = null;
-      window.MeishiAppToast && window.MeishiAppToast('画像の読み込みに失敗しました', 'error');
+      window.MeishiAppToast &&
+        window.MeishiAppToast(err && err.message ? err.message : '画像の読み込みに失敗しました。もう一度撮影してください', 'error');
+    } finally {
+      // 画像デコード完了時点で即座にロックとローディングを解放（OCR通信中も再撮影・操作を阻害しない）
+      isProcessingFile = false;
+      hideCaptureLoading();
+      if (inputEl) {
+        try {
+          inputEl.value = '';
+        } catch (_) {}
+      }
+      setTimeout(() => {
+        if (!pendingFilePicker && window.MeishiSecurity && typeof window.MeishiSecurity.resumeAutoLock === 'function') {
+          window.MeishiSecurity.resumeAutoLock();
+        }
+      }, 500);
+    }
+
+    if (deliveryAction) {
+      try {
+        await deliveryAction();
+      } catch (err) {
+        window.MeishiAppToast &&
+          window.MeishiAppToast(err && err.message ? err.message : '撮影した名刺の反映に失敗しました', 'error');
+      }
     }
   }
 
@@ -769,37 +948,136 @@ window.MeishiCamera = (function () {
 
   /**
    * 選択された画像ファイルを長辺 MAX_EDGE px の高画質JPEGへ変換
+   * 3段階フォールバック（createImageBitmap → ObjectURL → FileReader）で
+   * Android高画素カメラ（12MP〜50MP）でも低メモリ・高確率で確実にデコードする
    */
-  function optimizeImageFile(file) {
+  function drawSourceToJpeg(source, srcW, srcH) {
+    if (!srcW || !srcH) {
+      throw new Error('画像サイズを読み取れませんでした');
+    }
+    const scale = Math.min(1, MAX_EDGE / Math.max(srcW, srcH));
+    const w = Math.max(1, Math.round(srcW * scale));
+    const h = Math.max(1, Math.round(srcH * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvasコンテキストの取得に失敗しました');
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(source, 0, 0, w, h);
+    const dataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
+    // Canvasメモリ解放を促す
+    canvas.width = 0;
+    canvas.height = 0;
+    if (!dataUrl || !dataUrl.startsWith('data:image/') || dataUrl.length < 64) {
+      throw new Error('JPEG変換に失敗しました');
+    }
+    return dataUrl;
+  }
+
+  async function optimizeViaImageBitmap(file) {
+    if (typeof createImageBitmap !== 'function') {
+      throw new Error('createImageBitmap unsupported');
+    }
+    let bitmap = null;
+    try {
+      try {
+        bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      } catch (_) {
+        bitmap = await createImageBitmap(file);
+      }
+      return drawSourceToJpeg(bitmap, bitmap.width, bitmap.height);
+    } finally {
+      if (bitmap && typeof bitmap.close === 'function') {
+        try {
+          bitmap.close();
+        } catch (_) {}
+      }
+    }
+  }
+
+  function optimizeViaObjectUrl(file) {
+    if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      return Promise.reject(new Error('ObjectURL unsupported'));
+    }
+    return new Promise((resolve, reject) => {
+      const objUrl = URL.createObjectURL(file);
+      const img = new Image();
+      const cleanup = () => {
+        try {
+          URL.revokeObjectURL(objUrl);
+        } catch (_) {}
+      };
+      img.onload = async () => {
+        try {
+          if (typeof img.decode === 'function') {
+            await img.decode().catch(() => {});
+          }
+          const out = drawSourceToJpeg(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+          cleanup();
+          resolve(out);
+        } catch (err) {
+          cleanup();
+          reject(err);
+        }
+      };
+      img.onerror = (err) => {
+        cleanup();
+        reject(err || new Error('ObjectURL image load failed'));
+      };
+      img.src = objUrl;
+    });
+  }
+
+  function optimizeViaFileReader(file) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => {
         const img = new Image();
         img.onload = () => {
-          const scale = Math.min(1, MAX_EDGE / Math.max(img.width, img.height));
-          const w = Math.round(img.width * scale);
-          const h = Math.round(img.height * scale);
-          const canvas = document.createElement('canvas');
-          canvas.width = w;
-          canvas.height = h;
-          const ctx = canvas.getContext('2d');
-          ctx.fillStyle = '#FFFFFF';
-          ctx.fillRect(0, 0, w, h);
-          ctx.drawImage(img, 0, 0, w, h);
-          resolve(canvas.toDataURL('image/jpeg', JPEG_QUALITY));
+          try {
+            resolve(drawSourceToJpeg(img, img.naturalWidth || img.width, img.naturalHeight || img.height));
+          } catch (err) {
+            reject(err);
+          }
         };
-        img.onerror = reject;
+        img.onerror = () => reject(new Error('画像のデコードに失敗しました'));
         img.src = reader.result;
       };
-      reader.onerror = reject;
+      reader.onerror = () => reject(new Error('ファイルの読み込みに失敗しました'));
       reader.readAsDataURL(file);
     });
+  }
+
+  function withTimeout(promise, ms, label) {
+    let timer = null;
+    return Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timeout`)), ms);
+      })
+    ]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  }
+
+  async function optimizeImageFile(file) {
+    try {
+      return await withTimeout(optimizeViaImageBitmap(file), 15000, 'ImageBitmap');
+    } catch (_) {}
+    try {
+      return await withTimeout(optimizeViaObjectUrl(file), 15000, 'ObjectURL');
+    } catch (_) {}
+    return withTimeout(optimizeViaFileReader(file), 20000, 'FileReader');
   }
 
   // 自動検証用内部フック
   const _test = {
     computeSensorPoint,
     triggerFocusAt,
+    inspectPendingInputsOnReturn,
+    processSelectedFile,
     setMockTrack(track) {
       videoTrack = track;
       capabilities = track && typeof track.getCapabilities === 'function' ? track.getCapabilities() || {} : {};
@@ -807,7 +1085,15 @@ window.MeishiCamera = (function () {
       focusInFlight = false;
     },
     getState() {
-      return { capabilities, currentZoom, hardwareZoomSupported, manualFocusActive };
+      return {
+        capabilities,
+        currentZoom,
+        hardwareZoomSupported,
+        manualFocusActive,
+        pendingFilePicker,
+        isProcessingFile,
+        hasDirectNativeSession: Boolean(directNativeSession)
+      };
     }
   };
 
@@ -817,6 +1103,9 @@ window.MeishiCamera = (function () {
     openSmart,
     openNativeDirect,
     close,
+    setDefaultCaptureHandler,
+    showCaptureLoading,
+    hideCaptureLoading,
     optimizeImageFile,
     _test
   };

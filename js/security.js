@@ -19,6 +19,22 @@ window.MeishiSecurity = (function () {
   let modalMode = 'unlock'; // 'unlock' | 'setup-1' | 'setup-2' | 'verify-disable' | 'verify-change'
   let tempFirstPin = '';
   let onModalSuccess = null;
+  let suspendAutoLockUntil = 0;
+
+  function suspendAutoLock(durationMs = 180000) {
+    suspendAutoLockUntil = Date.now() + Math.max(5000, Number(durationMs) || 180000);
+  }
+
+  function resumeAutoLock() {
+    suspendAutoLockUntil = 0;
+    const shield = els().shield;
+    if (shield && !isLocked) shield.classList.add('hidden');
+    resetIdleTimer();
+  }
+
+  function isAutoLockSuspended() {
+    return Date.now() < suspendAutoLockUntil;
+  }
 
   // ========== 設定読み書き ==========
   function getConfig() {
@@ -506,6 +522,10 @@ window.MeishiSecurity = (function () {
         shield.classList.add('hidden');
         return;
       }
+      if (isAutoLockSuspended()) {
+        shield.classList.add('hidden');
+        return;
+      }
       if (document.visibilityState === 'hidden') {
         hiddenAt = Date.now();
         if (cfg.privacyShield && !isLocked) {
@@ -534,6 +554,7 @@ window.MeishiSecurity = (function () {
     });
 
     window.addEventListener('blur', () => {
+      if (isAutoLockSuspended()) return;
       const cfg = getConfig();
       if (cfg.lockEnabled && cfg.privacyShield && !isLocked) {
         shield.classList.remove('hidden');
@@ -618,6 +639,9 @@ window.MeishiSecurity = (function () {
     getConfig,
     saveConfig,
     lockNow,
+    suspendAutoLock,
+    resumeAutoLock,
+    isAutoLockSuspended,
     updateHeaderLockButton,
     startSetupPin,
     startChangePin,

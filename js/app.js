@@ -1628,25 +1628,27 @@
   }
 
   // ========== スキャン → OCR → 登録フロー ==========
+  async function handleNewScanCapture(result) {
+    await openEditor(null, {
+      front: result.front,
+      back: result.back,
+      capturedAt: result.capturedAt
+    });
+    const settings = window.MeishiDB.getSettings();
+    if (settings.geminiApiKey) {
+      await runEditorOCR();
+    } else {
+      // APIキー未設定時はローカル自動切り抜きを適用
+      await applyLocalAutoCropToEditor(false);
+      showToast('名刺を自動切り抜きしました（設定タブでGemini APIキーを登録すると自動OCRと向き補正も有効になります）');
+    }
+  }
+
   function startScanFlow() {
     collapseAllLists();
     renderCurrentView();
     window.MeishiCamera.openSmart({
-      onComplete: async (result) => {
-        await openEditor(null, {
-          front: result.front,
-          back: result.back,
-          capturedAt: result.capturedAt
-        });
-        const settings = window.MeishiDB.getSettings();
-        if (settings.geminiApiKey) {
-          await runEditorOCR();
-        } else {
-          // APIキー未設定時はローカル自動切り抜きを適用
-          await applyLocalAutoCropToEditor(false);
-          showToast('名刺を自動切り抜きしました（設定タブでGemini APIキーを登録すると自動OCRと向き補正も有効になります）');
-        }
-      }
+      onComplete: handleNewScanCapture
     });
   }
 
@@ -2402,21 +2404,37 @@
 
     const editorImgInput = document.getElementById('input-editor-img');
     document.getElementById('btn-editor-upload').addEventListener('click', () => {
+      if (window.MeishiSecurity && typeof window.MeishiSecurity.suspendAutoLock === 'function') {
+        window.MeishiSecurity.suspendAutoLock(180000);
+      }
       editorImgInput.value = '';
       editorImgInput.click();
     });
     editorImgInput.addEventListener('change', async (e) => {
       const file = e.target.files && e.target.files[0];
       if (!file) return;
-      const opt = await window.MeishiCamera.optimizeImageFile(file);
-      if (state.editor.activeSide === 'front') {
-        state.editor.frontImage = opt;
-        state.editor.origFrontImage = opt;
-      } else {
-        state.editor.backImage = opt;
-        state.editor.origBackImage = opt;
+      window.MeishiCamera.showCaptureLoading('名刺画像を読み込み中...');
+      try {
+        const opt = await window.MeishiCamera.optimizeImageFile(file);
+        if (state.editor.activeSide === 'front') {
+          state.editor.frontImage = opt;
+          state.editor.origFrontImage = opt;
+        } else {
+          state.editor.backImage = opt;
+          state.editor.origBackImage = opt;
+        }
+        updateEditorImagePreview();
+      } catch (err) {
+        showToast(err && err.message ? err.message : '画像の読み込みに失敗しました', 'error');
+      } finally {
+        window.MeishiCamera.hideCaptureLoading();
+        try {
+          editorImgInput.value = '';
+        } catch (_) {}
+        if (window.MeishiSecurity && typeof window.MeishiSecurity.resumeAutoLock === 'function') {
+          setTimeout(() => window.MeishiSecurity.resumeAutoLock(), 500);
+        }
       }
-      updateEditorImagePreview();
     });
 
     bindById('btn-editor-rotate', 'click', async () => {
@@ -2802,6 +2820,7 @@
   async function boot() {
     window.MeishiSecurity.init();
     window.MeishiCamera.init();
+    window.MeishiCamera.setDefaultCaptureHandler(handleNewScanCapture);
     bindEvents();
     registerServiceWorker();
     await window.MeishiDB.hydrateSettingsFromDB();
