@@ -1,19 +1,19 @@
-const CACHE_NAME = 'meishihub-v1.13.1';
+const CACHE_NAME = 'meishihub-v1.14.0';
 const ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
-  './css/styles.css?v=1.13.1',
+  './css/styles.css?v=1.14.0',
   './icons/icon.svg',
-  './js/kana.js?v=1.13.1',
-  './js/db.js?v=1.13.1',
-  './js/security.js?v=1.13.1',
-  './js/cropper.js?v=1.13.1',
-  './js/camera.js?v=1.13.1',
-  './js/ocr.js?v=1.13.1',
-  './js/drive.js?v=1.13.1',
-  './js/sample.js?v=1.13.1',
-  './js/app.js?v=1.13.1'
+  './js/kana.js?v=1.14.0',
+  './js/db.js?v=1.14.0',
+  './js/security.js?v=1.14.0',
+  './js/cropper.js?v=1.14.0',
+  './js/camera.js?v=1.14.0',
+  './js/ocr.js?v=1.14.0',
+  './js/drive.js?v=1.14.0',
+  './js/sample.js?v=1.14.0',
+  './js/app.js?v=1.14.0'
 ];
 
 self.addEventListener('install', (event) => {

@@ -11,7 +11,7 @@
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" href="./icons/icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="./icons/icon.svg" />
-  <link rel="stylesheet" href="./css/styles.css?v=1.13.1" />
+  <link rel="stylesheet" href="./css/styles.css?v=1.14.0" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -22,7 +22,7 @@
           <img src="./icons/icon.svg" alt="" class="brand-icon" />
           <div class="brand-text">
             <h1 class="brand-title">MeishiHub</h1>
-            <span class="version-pill">v1.13.1</span>
+            <span class="version-pill">v1.14.0</span>
             <span id="card-count-badge" class="count-pill">0枚</span>
           </div>
         </div>
@@ -89,6 +89,18 @@
             <span id="dup-alert-text" class="dup-alert-text">会社名・氏名が一致する重複名刺があります</span>
           </div>
           <button type="button" id="btn-open-duplicates" class="dup-alert-btn">確認・整理</button>
+        </div>
+
+        <!-- カメラ撮影中にOSがメモリ不足でページ再起動した場合の自動検知・救済バナー -->
+        <div id="capture-recovery-banner" class="capture-recovery-banner hidden" role="alert">
+          <div class="capture-recovery-head">
+            <span>⚠️ 撮影中にスマホのメモリ不足で画面が再読込されたため写真を受け取れませんでした</span>
+            <button type="button" id="btn-recovery-dismiss" class="capture-recovery-close" aria-label="閉じる">&times;</button>
+          </div>
+          <div class="capture-recovery-actions">
+            <button type="button" id="btn-recovery-inapp" class="btn btn-primary btn-sm">📷 アプリ内カメラで撮影（落ちない）</button>
+            <button type="button" id="btn-recovery-gallery" class="btn btn-secondary btn-sm">🖼️ アルバムから選択</button>
+          </div>
         </div>
       </div>
     </header>
@@ -350,6 +362,7 @@
               </div>
 
               <button type="button" id="btn-check-duplicates" class="btn btn-secondary full-width">🔍 重複名刺をチェック・整理（会社名＋氏名一致）</button>
+              <button type="button" id="btn-clear-ram-cache" class="btn btn-secondary full-width">🧹 メモリ・画像キャッシュを軽量化（撮影安定化）</button>
 
               <div class="action-grid">
                 <button id="btn-export-json" class="btn btn-secondary">JSONバックアップ保存</button>
@@ -375,7 +388,7 @@
                 </div>
                 <div>
                   <h2>スマホのホーム画面に追加（PWA）</h2>
-                  <p class="settings-sub">アプリのようにフルスクリーンで素早く起動できます（現在 v1.13.1）</p>
+                  <p class="settings-sub">アプリのようにフルスクリーンで素早く起動できます（現在 v1.14.0）</p>
                 </div>
               </div>
               <button type="button" id="btn-install-pwa" class="btn btn-primary full-width hidden">この端末にアプリをインストール</button>
@@ -386,7 +399,7 @@
               </div>
             </div>
 
-            <div class="app-version-footer">MeishiHub バージョン v1.13.1</div>
+            <div class="app-version-footer">MeishiHub バージョン v1.14.0</div>
           </div>
         </section>
       </main>
@@ -870,14 +883,14 @@
   <script async defer src="https://accounts.google.com/gsi/client"></script>
 
   <!-- アプリモジュール（file:// でも HTTP(S) でも動作する順序ロード） -->
-  <script src="./js/kana.js?v=1.13.1"></script>
-  <script src="./js/db.js?v=1.13.1"></script>
-  <script src="./js/security.js?v=1.13.1"></script>
-  <script src="./js/cropper.js?v=1.13.1"></script>
-  <script src="./js/camera.js?v=1.13.1"></script>
-  <script src="./js/ocr.js?v=1.13.1"></script>
-  <script src="./js/drive.js?v=1.13.1"></script>
-  <script src="./js/sample.js?v=1.13.1"></script>
-  <script src="./js/app.js?v=1.13.1"></script>
+  <script src="./js/kana.js?v=1.14.0"></script>
+  <script src="./js/db.js?v=1.14.0"></script>
+  <script src="./js/security.js?v=1.14.0"></script>
+  <script src="./js/cropper.js?v=1.14.0"></script>
+  <script src="./js/camera.js?v=1.14.0"></script>
+  <script src="./js/ocr.js?v=1.14.0"></script>
+  <script src="./js/drive.js?v=1.14.0"></script>
+  <script src="./js/sample.js?v=1.14.0"></script>
+  <script src="./js/app.js?v=1.14.0"></script>
 </body>
 </html>

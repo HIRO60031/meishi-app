@@ -96,9 +96,52 @@
     state.expandedSubGroups.clear();
   }
 
+  const MAX_RAM_IMAGES = 24; // RAM圧迫によるAndroidカメラ復帰時のタブ強制再起動を防ぐLRU上限
+
+  function setCachedImage(key, dataUrl) {
+    if (!key) return;
+    if (!dataUrl) {
+      state.imageCache.delete(key);
+      return;
+    }
+    if (state.imageCache.has(key)) {
+      state.imageCache.delete(key);
+    }
+    state.imageCache.set(key, dataUrl);
+    if (state.imageCache.size > MAX_RAM_IMAGES) {
+      for (const oldKey of state.imageCache.keys()) {
+        if (state.imageCache.size <= MAX_RAM_IMAGES) break;
+        if (state.dirtyImageKeys.has(oldKey)) continue;
+        state.imageCache.delete(oldKey);
+      }
+    }
+  }
+
+  function releaseMemoryForCamera(keepDirty = true) {
+    let released = 0;
+    for (const key of Array.from(state.imageCache.keys())) {
+      if (keepDirty && state.dirtyImageKeys.has(key)) continue;
+      state.imageCache.delete(key);
+      released++;
+    }
+    // 画面上の展開サムネイルのデコード済みBitmapメモリも一時解放してAndroid LMKを回避
+    if (state.expandedSections.size > 0 || state.expandedCompanies.size > 0 || state.expandedSubGroups.size > 0) {
+      collapseAllLists();
+      renderCurrentView();
+    }
+    updateStorageStats();
+    return released;
+  }
+
   async function getCachedImage(cardId, side = 'front') {
     const key = `${cardId}_${side}`;
-    if (state.imageCache.has(key)) return state.imageCache.get(key);
+    if (state.imageCache.has(key)) {
+      const hit = state.imageCache.get(key);
+      // LRU更新
+      state.imageCache.delete(key);
+      state.imageCache.set(key, hit);
+      return hit;
+    }
     let dataUrl = null;
     try {
       dataUrl = await window.MeishiDB.getImage(cardId, side);
@@ -106,18 +149,20 @@
     if (!dataUrl && window.MeishiDrive.isConnected()) {
       dataUrl = await window.MeishiDrive.fetchImageToMemory(cardId, side);
     }
-    if (dataUrl) state.imageCache.set(key, dataUrl);
+    if (dataUrl) setCachedImage(key, dataUrl);
     return dataUrl;
   }
 
   async function preloadThumbnails(cards) {
-    // ローカルIndexedDBに存在する画像は枚数上限なしで全件キャッシュ読込（通信ゼロ・高速）
-    const targets = (cards || []).filter((c) => c.hasFrontImage && !state.imageCache.has(`${c.id}_front`));
+    // 起動時にRAMを圧迫しないよう、ローカルIndexedDBからは最新12件のみ事前キャッシュ（残りは展開時にオンデマンド読込）
+    const targets = (cards || [])
+      .filter((c) => c.hasFrontImage && !state.imageCache.has(`${c.id}_front`))
+      .slice(0, Math.min(12, MAX_RAM_IMAGES));
     await Promise.all(
       targets.map(async (c) => {
         try {
           const img = await window.MeishiDB.getImage(c.id, 'front');
-          if (img) state.imageCache.set(`${c.id}_front`, img);
+          if (img) setCachedImage(`${c.id}_front`, img);
         } catch (_) {}
       })
     );
@@ -266,7 +311,7 @@
     if (imagesPayload) {
       if (imagesPayload.front !== undefined) {
         if (imagesPayload.front) {
-          state.imageCache.set(`${record.id}_front`, imagesPayload.front);
+          setCachedImage(`${record.id}_front`, imagesPayload.front);
           state.dirtyImageKeys.add(`${record.id}_front`);
         } else {
           state.imageCache.delete(`${record.id}_front`);
@@ -274,7 +319,7 @@
       }
       if (imagesPayload.back !== undefined) {
         if (imagesPayload.back) {
-          state.imageCache.set(`${record.id}_back`, imagesPayload.back);
+          setCachedImage(`${record.id}_back`, imagesPayload.back);
           state.dirtyImageKeys.add(`${record.id}_back`);
         } else {
           state.imageCache.delete(`${record.id}_back`);
@@ -327,7 +372,7 @@
       if (item.images) {
         if (item.images.front !== undefined) {
           if (item.images.front) {
-            state.imageCache.set(`${record.id}_front`, item.images.front);
+            setCachedImage(`${record.id}_front`, item.images.front);
             state.dirtyImageKeys.add(`${record.id}_front`);
           } else {
             state.imageCache.delete(`${record.id}_front`);
@@ -335,7 +380,7 @@
         }
         if (item.images.back !== undefined) {
           if (item.images.back) {
-            state.imageCache.set(`${record.id}_back`, item.images.back);
+            setCachedImage(`${record.id}_back`, item.images.back);
             state.dirtyImageKeys.add(`${record.id}_back`);
           } else {
             state.imageCache.delete(`${record.id}_back`);
@@ -1757,6 +1802,13 @@
 
   function closeEditor() {
     document.getElementById('modal-editor').classList.add('hidden');
+    // 編集用の一時画像参照を解放してRAM使用量を抑える
+    state.editor.frontImage = null;
+    state.editor.backImage = null;
+    state.editor.origFrontImage = null;
+    state.editor.origBackImage = null;
+    const prevImg = document.getElementById('editor-preview-img');
+    if (prevImg) prevImg.removeAttribute('src');
   }
 
   function updateEditorImagePreview() {
@@ -2197,11 +2249,12 @@
     const el = document.getElementById('storage-stats-text');
     if (!el) return;
     const local = await window.MeishiDB.getLocalCounts();
+    const ramCount = state.imageCache.size;
     if (isDriveOnlyMode()) {
-      el.textContent = `表示中: ${state.cards.length}枚 / 携帯端末内の残留データ: 名刺${local.cards}件・画像${local.images}件`;
+      el.textContent = `表示中: ${state.cards.length}枚 / メモリ画像キャッシュ: ${ramCount}枚(上限${MAX_RAM_IMAGES}) / 携帯内の残留データ: 名刺${local.cards}件・画像${local.images}件`;
     } else {
       const imgCount = state.cards.filter((c) => c.hasFrontImage || c.hasBackImage).length;
-      el.textContent = `登録名刺: ${state.cards.length}枚（うち画像付き ${imgCount}枚 / 端末保存 ${local.cards}件）`;
+      el.textContent = `登録名刺: ${state.cards.length}枚（うち画像付き ${imgCount}枚 / メモリキャッシュ ${ramCount}枚 / 端末保存 ${local.cards}件）`;
     }
   }
 
@@ -2361,6 +2414,31 @@
     bindById('btn-open-duplicates', 'click', openDuplicatesModal);
     bindById('btn-check-duplicates', 'click', openDuplicatesModal);
     bindById('btn-duplicates-close', 'click', closeDuplicatesModal);
+    bindById('btn-clear-ram-cache', 'click', () => {
+      const n = releaseMemoryForCamera(true);
+      showToast(
+        n > 0
+          ? `メモリ上の画像キャッシュ ${n}件を解放して軽量化しました`
+          : 'メモリ上の画像キャッシュはすでに軽量な状態です',
+        'success'
+      );
+    });
+    bindById('btn-recovery-dismiss', 'click', () => {
+      const b = document.getElementById('capture-recovery-banner');
+      if (b) b.classList.add('hidden');
+    });
+    bindById('btn-recovery-inapp', 'click', () => {
+      const b = document.getElementById('capture-recovery-banner');
+      if (b) b.classList.add('hidden');
+      collapseAllLists();
+      renderCurrentView();
+      window.MeishiCamera.open({ onComplete: handleNewScanCapture });
+    });
+    bindById('btn-recovery-gallery', 'click', () => {
+      const b = document.getElementById('capture-recovery-banner');
+      if (b) b.classList.add('hidden');
+      window.MeishiCamera.openGalleryDirect({ onComplete: handleNewScanCapture });
+    });
     bindById('field-name', 'input', checkEditorDuplicates);
     bindById('field-company', 'input', checkEditorDuplicates);
     bindById('btn-editor-merge-dup', 'click', mergeEditorIntoExistingCard);
@@ -2821,6 +2899,7 @@
     window.MeishiSecurity.init();
     window.MeishiCamera.init();
     window.MeishiCamera.setDefaultCaptureHandler(handleNewScanCapture);
+    window.MeishiCamera.setBeforeNativeCaptureHook(() => releaseMemoryForCamera(true));
     bindEvents();
     registerServiceWorker();
     await window.MeishiDB.hydrateSettingsFromDB();
@@ -2830,7 +2909,31 @@
     } catch (_) {
       renderCurrentView();
     }
+    // 標準カメラ撮影中にOSのメモリ不足でタブが強制再起動された場合を検知し、救済バナーを表示
+    if (window.MeishiCamera.consumeInterruptedCaptureFlag()) {
+      const banner = document.getElementById('capture-recovery-banner');
+      if (banner) banner.classList.remove('hidden');
+      showToast('撮影中にメモリ不足で画面が再読み込みされました。アプリ内カメラまたはアルバム選択をお試しください', 'error');
+    }
   }
+
+  // 自動検証用内部フック
+  window.MeishiAppDebug = {
+    getMemoryStats() {
+      return {
+        allCards: state.allCards.length,
+        activeCards: state.cards.length,
+        ramImages: state.imageCache.size,
+        dirtyImages: state.dirtyImageKeys.size,
+        maxRamImages: MAX_RAM_IMAGES
+      };
+    },
+    seedRamImage(key, val, dirty = false) {
+      if (dirty) state.dirtyImageKeys.add(key);
+      setCachedImage(key, val);
+    },
+    releaseMemoryForCamera
+  };
 
   document.addEventListener('DOMContentLoaded', boot);
 })();

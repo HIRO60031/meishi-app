@@ -356,13 +356,19 @@ window.MeishiDrive = (function () {
           const encName = `${key}.enc`;
           const jpgName = `${key}.jpg`;
 
-          const memImg = memoryImages && memoryImages.get ? memoryImages.get(key) : null;
-          const dbImg = await window.MeishiDB.getImage(card.id, side);
-          const candidateImg = memImg || dbImg;
-
           const remoteEnc = remoteImageByNameCache.get(encName);
           const remoteJpg = remoteImageByNameCache.get(jpgName);
           const isDirty = dirtyImageKeys && dirtyImageKeys.has(key);
+
+          // Driveに既に存在し未変更、かつDrive専用モード（端末へDL不要）の場合はIndexedDB読込ごとスキップして高速・省メモリ化
+          const alreadyUpToDateOnRemote = useEncrypt ? Boolean(remoteEnc) : Boolean(remoteJpg || remoteEnc);
+          if (driveOnlyMode && alreadyUpToDateOnRemote && !isDirty) {
+            continue;
+          }
+
+          const memImg = memoryImages && memoryImages.get ? memoryImages.get(key) : null;
+          const dbImg = memImg ? null : await window.MeishiDB.getImage(card.id, side);
+          const candidateImg = memImg || dbImg;
 
           if (candidateImg) {
             if (useEncrypt && (!remoteEnc || isDirty)) {

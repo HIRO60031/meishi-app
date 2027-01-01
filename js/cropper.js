@@ -5,8 +5,8 @@
  * - API未使用時や手動ボタン押下時のために、背景色サンプリングによるローカル自動切り抜きも提供します。
  */
 window.MeishiCropper = (function () {
-  const MAX_EDGE = 1800;
-  const JPEG_QUALITY = 0.9;
+  const MAX_EDGE = 1400;
+  const JPEG_QUALITY = 0.82;
 
   function loadImage(dataUrl) {
     return new Promise((resolve, reject) => {
@@ -117,8 +117,12 @@ window.MeishiCropper = (function () {
     ctx.drawImage(img, sx, sy, sw, sh, -dw / 2, -dh / 2, dw, dh);
     ctx.restore();
 
+    const outDataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
+    canvas.width = 0;
+    canvas.height = 0;
+
     return {
-      dataUrl: canvas.toDataURL('image/jpeg', JPEG_QUALITY),
+      dataUrl: outDataUrl,
       changed: true,
       cropped,
       rotation,
@@ -155,6 +159,8 @@ window.MeishiCropper = (function () {
     const ctx = canvas.getContext('2d');
     ctx.drawImage(img, 0, 0, w, h);
     const { data } = ctx.getImageData(0, 0, w, h);
+    canvas.width = 0;
+    canvas.height = 0;
 
     // 4隅の小領域（各辺5%角）の平均色を背景代表色として取得
     const cornerSize = Math.max(4, Math.floor(Math.min(w, h) * 0.05));

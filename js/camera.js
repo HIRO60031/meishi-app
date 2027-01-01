@@ -27,6 +27,7 @@ window.MeishiCamera = (function () {
   let onCompleteCallback = null;
   let directNativeSession = null;
   let defaultCaptureHandler = null;
+  let beforeNativeCaptureHook = null;
   let pendingFilePicker = false;
   let isProcessingFile = false;
   let focusCheckTimers = [];
@@ -56,8 +57,38 @@ window.MeishiCamera = (function () {
     lastProcessedAt = Date.now();
   }
 
-  const MAX_EDGE = 2000;
-  const JPEG_QUALITY = 0.9;
+  const PENDING_CAPTURE_KEY = 'meishihub_pending_capture_at';
+  const MAX_EDGE = 1400;
+  const JPEG_QUALITY = 0.82;
+  const HIGH_RES_FILE_THRESHOLD = 400 * 1024; // 400KB超の高画素スマホ写真はデコード時に縮小展開
+
+  function markPendingCaptureSession() {
+    try {
+      sessionStorage.setItem(PENDING_CAPTURE_KEY, String(Date.now()));
+    } catch (_) {}
+  }
+
+  function clearPendingCaptureSession() {
+    try {
+      sessionStorage.removeItem(PENDING_CAPTURE_KEY);
+    } catch (_) {}
+  }
+
+  function consumeInterruptedCaptureFlag(maxAgeMs = 300000) {
+    try {
+      const raw = sessionStorage.getItem(PENDING_CAPTURE_KEY);
+      if (!raw) return false;
+      sessionStorage.removeItem(PENDING_CAPTURE_KEY);
+      const ts = Number(raw);
+      return Number.isFinite(ts) && ts > 0 && Date.now() - ts < maxAgeMs;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function setBeforeNativeCaptureHook(fn) {
+    beforeNativeCaptureHook = typeof fn === 'function' ? fn : null;
+  }
 
   function showCaptureLoading(message = '撮影した名刺画像を読み込み中...') {
     const overlay = document.getElementById('capture-loading-overlay');
@@ -88,6 +119,13 @@ window.MeishiCamera = (function () {
     }
     clearFocusCheckTimers();
     pendingFilePicker = true;
+    markPendingCaptureSession();
+    // OS標準カメラ起動前にRAM上の画像キャッシュを解放し、Androidのメモリ不足によるタブ強制再起動を防ぐ
+    if (beforeNativeCaptureHook) {
+      try {
+        beforeNativeCaptureHook();
+      } catch (_) {}
+    }
     if (window.MeishiSecurity && typeof window.MeishiSecurity.suspendAutoLock === 'function') {
       window.MeishiSecurity.suspendAutoLock(180000);
     }
@@ -124,6 +162,7 @@ window.MeishiCamera = (function () {
           inspectPendingInputsOnReturn();
           if (pendingFilePicker && !isProcessingFile) {
             pendingFilePicker = false;
+            clearPendingCaptureSession();
             if (window.MeishiSecurity && typeof window.MeishiSecurity.resumeAutoLock === 'function') {
               window.MeishiSecurity.resumeAutoLock();
             }
@@ -272,6 +311,21 @@ window.MeishiCamera = (function () {
       onComplete: options.onComplete || null
     };
     triggerFileInput(e.inputNative);
+  }
+
+  /**
+   * アルバム（ギャラリー）から直接名刺画像を選択
+   */
+  function openGalleryDirect(options = {}) {
+    const e = els();
+    directNativeSession = {
+      initialFront: options.initialFront || null,
+      initialBack: options.initialBack || null,
+      startSide: options.startSide || 'front',
+      capturedAt: options.capturedAt || null,
+      onComplete: options.onComplete || null
+    };
+    triggerFileInput(e.inputGallery);
   }
 
   async function open(options = {}) {
@@ -849,6 +903,7 @@ window.MeishiCamera = (function () {
 
     isProcessingFile = true;
     pendingFilePicker = false;
+    clearPendingCaptureSession();
     clearFocusCheckTimers();
     markProcessed(initialFile);
 
@@ -982,10 +1037,25 @@ window.MeishiCamera = (function () {
     }
     let bitmap = null;
     try {
-      try {
-        bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
-      } catch (_) {
-        bitmap = await createImageBitmap(file);
+      // 400KB超の高画素スマホ写真（12MP〜50MP等）はデコード段階で縮小展開し、ピークRAMを1/4〜1/16に抑える
+      const isLargePhoto = file && typeof file.size === 'number' && file.size > HIGH_RES_FILE_THRESHOLD;
+      if (isLargePhoto) {
+        try {
+          bitmap = await createImageBitmap(file, {
+            resizeWidth: 1600,
+            resizeQuality: 'high',
+            imageOrientation: 'from-image'
+          });
+        } catch (_) {
+          bitmap = null;
+        }
+      }
+      if (!bitmap) {
+        try {
+          bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+        } catch (_) {
+          bitmap = await createImageBitmap(file);
+        }
       }
       return drawSourceToJpeg(bitmap, bitmap.width, bitmap.height);
     } finally {
@@ -1102,8 +1172,11 @@ window.MeishiCamera = (function () {
     open,
     openSmart,
     openNativeDirect,
+    openGalleryDirect,
     close,
     setDefaultCaptureHandler,
+    setBeforeNativeCaptureHook,
+    consumeInterruptedCaptureFlag,
     showCaptureLoading,
     hideCaptureLoading,
     optimizeImageFile,
